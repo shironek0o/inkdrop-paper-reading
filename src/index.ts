@@ -168,8 +168,13 @@ function register(env: PluginEnvironment) {
         void toggle(jump);
     }
     const removeButtons = registerButtons(env);
+    const changes = env.localDB.onNoteChange((change) => {
+        const id = change.id ?? change.doc?._id ?? change._id;
+        if (id) frame?.contentWindow?.noteChanged?.(id);
+    });
     document.addEventListener('click', onLink, true);
     return async () => {
+        changes.dispose();
         command.dispose();
         menu.dispose();
         removeButtons();
@@ -181,6 +186,15 @@ function register(env: PluginEnvironment) {
 
 let unload: (() => Promise<void>) | undefined;
 const plugin: IInkdropPlugin = {
+    config: {
+        autoSave: {
+            type: 'boolean',
+            title: 'Auto-save notes to Inkdrop',
+            description:
+                'Create a note when you start writing. Choose the default notebook in Papers → More → Settings.',
+            default: true,
+        },
+    },
     activate(env) {
         if (env.isMainWindow) unload = register(env);
     },

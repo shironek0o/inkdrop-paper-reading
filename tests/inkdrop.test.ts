@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { createNoteId, createBookId, type Note } from 'inkdrop-model';
-import { validateNote } from 'inkdrop-model/validators';
+import { createNoteId, createBookId, type Book, type Note } from 'inkdrop-model';
+import { validateBook, validateNote } from 'inkdrop-model/validators';
 import type { Environment } from '@inkdropapp/types';
 import { inkdrop } from '../src/inkdrop.ts';
 
@@ -9,12 +9,24 @@ function mockInkdrop() {
     let stored: Note;
     let editingNote: Note | undefined;
     let writes = 0;
+    const books: Book[] = [];
     const api = inkdrop({
+        config: { get: () => true },
         localDB: {
+            isLoaded: async () => true,
+            books: {
+                all: async () => books,
+                createId: createBookId,
+                async put(book: Book) {
+                    assert.equal(validateBook(book), true, JSON.stringify(validateBook.errors));
+                    books.push(book);
+                    return { ok: true, id: book._id };
+                },
+            },
             notes: {
                 createId: createNoteId,
-                async get() {
-                    return stored;
+                async get(id: string | string[]) {
+                    return Array.isArray(id) ? [stored].filter(Boolean) : stored;
                 },
                 async put(note: Note) {
                     assert.equal(validateNote(note), true, JSON.stringify(validateNote.errors));
@@ -27,6 +39,7 @@ function mockInkdrop() {
     } as unknown as Environment);
     return {
         api,
+        books,
         get: () => stored,
         edit: (body: string) => {
             editingNote = { ...stored, body };
@@ -34,6 +47,25 @@ function mockInkdrop() {
         writes: () => writes,
     };
 }
+
+test('Papers is created once at the root and reused, even with a nested namesake', async () => {
+    const { api, books } = mockInkdrop();
+    books.push({
+        _id: createBookId(),
+        parentBookId: createBookId(),
+        name: 'Papers',
+        createdAt: 1,
+        updatedAt: 1,
+    });
+    const [first, second] = await Promise.all([api.ensurePapers(), api.ensurePapers()]);
+    assert.equal(first, second);
+    assert.equal(books.length, 2);
+    assert.equal(books[1].parentBookId, null);
+    assert.equal(books[1].name, 'Papers');
+    books[1].name = 'PAPERS';
+    assert.equal(await api.ensurePapers(), first);
+    assert.equal(books.length, 2);
+});
 
 test('New notes pass the Inkdrop schema. Updates preserve tags, title, book and status.', async () => {
     const { api, get } = mockInkdrop();

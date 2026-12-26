@@ -34,6 +34,7 @@ function links(state: EditorState, go: (jump: Jump) => void) {
     for (let i = 1; i <= state.doc.lines; i++) {
         const { text, from } = state.doc.line(i);
         if (text.startsWith('> ')) builder.add(from, from, Decoration.line({ class: 'quote' }));
+        if (/^[-+*] /.test(text)) builder.add(from, from, Decoration.line({ class: 'bullet' }));
         for (const match of text.matchAll(
             /(?:^> )?\[(pp?\. [\d–]+)\]\((#paper-[a-f\d]{16}-[a-f\d]{12}-\d{1,6})\)/g,
         )) {
@@ -65,7 +66,7 @@ export function createEditor(
             keymap.of([...markdownKeymap, ...historyKeymap, ...defaultKeymap]),
             EditorView.lineWrapping,
             EditorView.contentAttributes.of({ 'aria-label': 'Markdown notes', spellcheck: 'false' }),
-            placeholder('Write a note, or select text and click Add note.'),
+            placeholder('Start writing, or select text and choose Add note.'),
             syntaxHighlighting(
                 HighlightStyle.define([
                     { tag: tags.heading, fontWeight: '650', color: 'var(--strong)' },

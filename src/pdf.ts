@@ -85,6 +85,8 @@ export class Reader {
     private links: PDFLinkService;
     private abort = new AbortController();
     private resize: ResizeObserver;
+    private viewportWidth = 0;
+    private panelOpen = false;
     private marks: Mark[] = [];
     private zoom: Zoom = 'auto';
     private ready = false;
@@ -149,7 +151,9 @@ export class Reader {
             { signal: this.abort.signal, capture: true },
         );
         this.resize = new ResizeObserver(() => {
-            if (this.ready) this.setZoom(this.zoom);
+            // A manual zoom can add a horizontal scrollbar, changing only the height.
+            if (this.ready && container.offsetWidth !== this.viewportWidth)
+                this.applyZoom(this.where());
         });
         this.resize.observe(container);
     }
@@ -163,7 +167,9 @@ export class Reader {
         this.links.setDocument(pdf);
         this.viewer.setDocument(pdf);
         await loaded;
-        this.setZoom(paper.zoom, paper.position);
+        this.zoom = paper.zoom;
+        this.panelOpen = !!paper.panel;
+        this.applyZoom(paper.position);
         if (paper.position.page === 1 && paper.position.top === 0) this.container.scrollTop = 0;
         this.ready = true;
         this.events.page(this.viewer.currentPageNumber);
@@ -202,12 +208,25 @@ export class Reader {
         this.container.scrollLeft = rect.width * loc.left;
         this.viewer.update();
     }
-    setZoom(zoom: Zoom, at = this.where()) {
+    setZoom(zoom: Zoom) {
         this.zoom = zoom;
+        this.applyZoom(this.where(), true);
+    }
+    setPanelOpen(open: boolean) {
+        if (!this.ready || this.panelOpen === open) return;
+        this.panelOpen = open;
+        this.applyZoom(this.where());
+    }
+    private applyZoom(at: Location, manual = false) {
         const width = this.container.clientWidth - 32;
+        const zoom = this.zoom;
+        // Fit beside or above the notes without changing the user's preferred zoom.
+        this.viewportWidth = this.container.offsetWidth;
         const target =
             typeof zoom === 'number'
-                ? zoom
+                ? this.panelOpen && !manual
+                    ? Math.min(zoom, width / this.naturalWidth)
+                    : zoom
                 : (zoom === 'width' ? width : Math.min(width, 984)) / this.naturalWidth;
         this.viewer.currentScale = clamp(target, 0.28, 4);
         this.restore(at);

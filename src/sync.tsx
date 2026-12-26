@@ -1,8 +1,197 @@
 import { diffLines } from 'diff';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ArrowRight, Check, CopyPlus, LoaderCircle, RefreshCw } from 'lucide-preact';
+import {
+    ArrowRight,
+    ArrowUpRight,
+    Check,
+    ChevronDown,
+    CopyPlus,
+    Folder,
+    GitCompareArrows,
+    LoaderCircle,
+    RefreshCw,
+    Send,
+    Settings,
+} from 'lucide-preact';
 import { syncState, type Book, type Host, type Paper, type RemoteNote } from './model.ts';
-import { Modal } from './ui.tsx';
+import { IconButton, Modal } from './ui.tsx';
+import { type AutoSave, bookLabel, chooseNotebook, newNote, notebooks } from './notes.ts';
+
+export function NoteFooter({
+    sync,
+    notebook,
+    remoteChanged,
+    deleted,
+    mayLink,
+    hasQuotes,
+    open,
+    settings,
+    send,
+}: {
+    sync: AutoSave;
+    notebook: string;
+    remoteChanged: boolean;
+    deleted: boolean;
+    mayLink: boolean;
+    hasQuotes: boolean;
+    open: (id: string) => void;
+    settings: () => void;
+    send: () => void;
+}) {
+    const { paper, error, saving } = sync.draft;
+    const { link, detached } = paper;
+    const written = !!paper.body.trim();
+    const conflict = remoteChanged || sync.issue === 'conflict';
+    const review = link && (conflict || sync.issue || (link.body !== paper.body && !sync.scheduled));
+    const action = review
+        ? 'Review changes'
+        : link
+          ? ''
+          : written
+            ? detached
+                ? 'Save as new note'
+                : sync.scheduled
+                  ? ''
+                  : 'Send to Inkdrop'
+            : hasQuotes
+              ? 'Quote and send'
+              : mayLink
+                ? 'Link current note…'
+                : '';
+    const notice = conflict
+        ? sync.enabled
+            ? 'Changed in Inkdrop. Auto-save paused.'
+            : 'Changed in Inkdrop.'
+        : sync.issue === 'review'
+          ? 'Local edits awaiting review.'
+          : sync.issue
+            ? 'Auto-save paused. Draft saved locally.'
+            : detached
+              ? 'Deleted in Inkdrop. Draft kept here.'
+              : deleted
+                ? 'Note deleted in Inkdrop.'
+                : '';
+    const status = sync.scheduled
+        ? 'Saving to Inkdrop…'
+        : saving
+          ? 'Saving…'
+          : link && link.body === paper.body
+            ? 'In Inkdrop'
+            : link
+              ? 'Update pending'
+              : sync.enabled && !written
+                ? 'Auto-save on'
+                : 'Saved locally';
+    const name = notebook || (link ? 'Inkdrop' : 'Choose notebook');
+    const leaf = name.split(' / ').at(-1)!;
+    const folder = name.slice(0, name.length - leaf.length);
+    return (
+        <footer class={detached ? 'save-status detached' : 'save-status'}>
+            <button
+                class="notebook"
+                aria-label={link ? 'Open note in Inkdrop' : 'Choose default notebook'}
+                title={name + (link ? ' · Open note in Inkdrop' : ' · Default notebook')}
+                onClick={() => (link ? open(link.id) : settings())}
+            >
+                <Folder />
+                <span>
+                    {folder && <span>{folder}</span>}
+                    <span>{leaf}</span>
+                </span>
+                {link ? <ArrowUpRight /> : <ChevronDown />}
+            </button>
+            {!error && !notice && !action && <small role="status">{status}</small>}
+            {action && (
+                <button class="send" aria-label={action} disabled={sync.saving} onClick={send}>
+                    {review ? <GitCompareArrows /> : <Send />}
+                    {review ? 'Review' : action}
+                </button>
+            )}
+            <IconButton label="Note settings" icon={Settings} onClick={settings} />
+            {!error && (notice || action) && (
+                <small class={conflict || sync.issue ? 'detail warning' : 'detail'} role="status">
+                    {notice || status}
+                </small>
+            )}
+        </footer>
+    );
+}
+
+export function NoteSettings({ host, close }: { host: Host; close: () => void }) {
+    const [books, setBooks] = useState<Book[]>();
+    const [book, setBook] = useState('');
+    const [automatic, setAutomatic] = useState(host.autoSave);
+    const [error, setError] = useState('');
+    useEffect(() => {
+        if (!host.setAutoSave) {
+            setError('Quit and reopen Inkdrop to finish updating Paper Reading.');
+            return;
+        }
+        void notebooks(host)
+            .then(({ books, selected }) => {
+                setBooks(books);
+                setBook(selected);
+            })
+            .catch(() => setError('Cannot load notebooks. Try again when Inkdrop is ready.'));
+    }, []);
+    function save() {
+        try {
+            if (host.autoSave !== automatic) host.setAutoSave(automatic);
+            host.autoSave = automatic;
+            chooseNotebook(book);
+            close();
+        } catch {
+            setError('Could not save settings. Try again.');
+        }
+    }
+    return (
+        <Modal title="Note settings" close={close}>
+            <label class="field">
+                Default notebook
+                <select
+                    aria-label="Default notebook"
+                    disabled={!books}
+                    value={book}
+                    onChange={(e) => setBook(e.currentTarget.value)}
+                >
+                    <option value="" disabled>
+                        {books ? 'Choose a notebook' : error ? 'Unavailable' : 'Loading…'}
+                    </option>
+                    {books?.map((b) => (
+                        <option key={b.id} value={b.id}>
+                            {bookLabel(b)}
+                        </option>
+                    ))}
+                </select>
+                <small>For new paper notes. Existing notes stay where they are.</small>
+            </label>
+            <label class="auto-save">
+                <input
+                    type="checkbox"
+                    checked={automatic}
+                    onChange={(e) => setAutomatic(e.currentTarget.checked)}
+                />
+                Auto-save notes to Inkdrop
+            </label>
+            <small>
+                {automatic
+                    ? 'Creates a note when you write or add a quote.'
+                    : 'New notes stay on this device until you choose Send to Inkdrop.'}
+            </small>
+            {error && (
+                <p class="warning" role="alert">
+                    {error}
+                </p>
+            )}
+            <div class="actions">
+                <button onClick={close}>Cancel</button>
+                <button class="primary" disabled={!book} onClick={save}>
+                    Save settings
+                </button>
+            </div>
+        </Modal>
+    );
+}
 
 function readable(body: string) {
     return body.replace(/\[(pp?\. [\d–]+)\]\(#paper-[a-f0-9-]+\)/g, '$1');
@@ -106,11 +295,9 @@ export function SendNote({
         setRemote(undefined);
         if (copy) {
             setBooks(null);
-            const folders = await host.books();
-            setBooks(folders);
-            const previous = localStorage.getItem('paper-reading.book');
-            setBook(folders.find((b) => b.id === previous)?.id ?? '');
-            if (!folders.length) throw new Error('Create a notebook in Inkdrop first.');
+            const { books, selected } = await notebooks(host);
+            setBooks(books);
+            setBook(selected);
         } else setRemote(await host.read(connect ? host.fromNote! : paper.link!.id));
     }
     function fail(e: unknown) {
@@ -123,9 +310,9 @@ export function SendNote({
     async function send() {
         setBusy(true);
         try {
-            const to = copy ? { book, title: name.trim() } : { id: remote!.id, rev: remote!.rev };
-            const id = await host.write(to, paper.body);
-            if (copy) localStorage.setItem('paper-reading.book', book);
+            const id = copy
+                ? await newNote(host, name.trim(), paper.body, book, paper.creating?.id)
+                : await host.write(remote!, paper.body);
             await finish(id, paper.body, 'sent');
         } catch (e) {
             fail(e);
@@ -179,7 +366,7 @@ export function SendNote({
                             </option>
                             {books?.map((b) => (
                                 <option value={b.id} key={b.id}>
-                                    {b.name}
+                                    {bookLabel(b)}
                                 </option>
                             ))}
                         </select>

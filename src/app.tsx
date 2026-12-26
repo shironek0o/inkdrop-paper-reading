@@ -5,7 +5,6 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { EditorView } from '@codemirror/view';
 import {
     ArrowLeft,
-    ArrowUpRight,
     Check,
     ChevronDown,
     ChevronLeft,
@@ -28,7 +27,7 @@ import {
     Redo2,
     Scan,
     Search,
-    Send,
+    Settings,
     Trash2,
     Undo2,
     X,
@@ -68,14 +67,15 @@ import {
     Modal,
     Shortcuts,
 } from './ui.tsx';
-import { SendNote, type SyncAction } from './sync.tsx';
+import { AutoSave, notebooks } from './notes.ts';
+import { NoteFooter, NoteSettings, SendNote, type SyncAction } from './sync.tsx';
 import { ConfirmWhole, TranslationPanel } from './whole.tsx';
 import { translatePages, exportTranslation } from './translation.ts';
 import { services, type Service } from './ai.ts';
 import './style.css';
 
 type Menu = 'library' | 'zoom' | 'more' | 'find' | 'pen' | null;
-type Dialog = 'whole' | 'help' | 'send' | 'remove' | 'unsaved' | null;
+type Dialog = 'settings' | 'whole' | 'help' | 'send' | 'remove' | 'unsaved' | null;
 type Mode = 'read' | 'pen' | 'area';
 
 function App({ host }: { host: Host }) {
@@ -86,7 +86,13 @@ function App({ host }: { host: Host }) {
     const viewer = useRef<Reader>(null);
     const pdf = useRef<PDFDocumentProxy>(null);
     const editor = useRef<EditorView>(null);
+    const [editorVersion, resetEditor] = useState(0);
+    const [linkedBook, setLinkedBook] = useState('');
+    const [remoteChanged, setRemoteChanged] = useState(false);
+    const [deleted, setDeleted] = useState(false);
     const draft = useRef<Draft>(null);
+    const auto = useRef<AutoSave>(null);
+    const [notebook, setNotebook] = useState('');
     const older = useRef<Mark[][]>([]),
         newer = useRef<Mark[][]>([]);
     const [papers, setPapers] = useState<Paper[]>([]);
@@ -167,6 +173,7 @@ function App({ host }: { host: Host }) {
         const current = draft.current;
         if (!current) return true;
         if (!busy) current.edit({ position: viewer.current!.where() }, false);
+        await auto.current?.flush();
         return current.flush();
     }
     async function close(noteId?: string) {
@@ -234,9 +241,13 @@ function App({ host }: { host: Host }) {
             data.opened = Date.now();
             data.version = await savePaper(data, snapshot);
             const old = pdf.current;
+            // Resizing the panel for the next paper must not save a scroll event from the old PDF.
+            if (old) viewer.current!.clear();
             pdf.current = next;
             const active = new Draft(data, redraw);
             draft.current = active;
+            auto.current = new AutoSave(host, active, redraw);
+            setDeleted(false);
             older.current = [];
             newer.current = [];
             setPapers(await library());
@@ -310,6 +321,10 @@ function App({ host }: { host: Host }) {
     }, []);
 
     useLayoutEffect(() => {
+        viewer.current?.setPanelOpen(!!paper?.panel);
+    }, [paper?.panel]);
+
+    useLayoutEffect(() => {
         viewer.current?.showSelection(selected);
     }, [selected?.fragments]);
 
@@ -349,13 +364,93 @@ function App({ host }: { host: Host }) {
             note.current,
             paper,
             (body, cursor) => {
-                if (current === draft.current)
-                    current.edit({ body, cursor }, body !== current.paper.body);
+                if (current !== draft.current) return;
+                const changed = body !== current.paper.body;
+                current.edit({ body, cursor }, changed);
+                if (changed) {
+                    setDeleted(false);
+                    auto.current?.edit();
+                }
             },
             jumpTo,
         ));
         return () => view.destroy();
-    }, [paper]);
+    }, [paper, editorVersion]);
+
+    useLayoutEffect(() => {
+        const current = draft.current;
+        const link = current?.paper.link ?? current?.paper.creating;
+        setRemoteChanged(false);
+        if (!current || !link || !host.inspect) {
+            setLinkedBook('');
+            return;
+        }
+        let latest = 0;
+        const check = async () => {
+            const request = ++latest;
+            const remote = await host.inspect(link.id);
+            if (
+                request !== latest ||
+                current !== draft.current ||
+                (current.paper.link ?? current.paper.creating) !== link
+            )
+                return;
+            if (current.paper.creating) {
+                if (!remote || auto.current?.saving || dialog === 'send') return;
+                if (remote.book !== 'trash') {
+                    auto.current?.stop();
+                    current.edit({ link: { ...link, auto: true }, creating: undefined });
+                    return;
+                }
+            }
+            if (remote && remote.book !== 'trash') {
+                setLinkedBook(remote.book);
+                setRemoteChanged(remote.body !== link.body);
+                return;
+            }
+            if (host.fromNote === link.id) host.fromNote = undefined;
+            auto.current?.stop();
+            const unsent = current.paper.body !== link.body && !!current.paper.body.trim();
+            current.edit({
+                link: undefined,
+                creating: undefined,
+                ...(unsent ? { detached: true } : { body: '', cursor: 0 }),
+            });
+            // Drop the deleted note's undo history without moving focus to the editor.
+            if (!unsent) resetEditor((v) => v + 1);
+            setDialog((d) => (d === 'send' ? null : d));
+            setDeleted(true);
+        };
+        // A failed read isn't evidence of deletion. Recheck on focus or the next change.
+        const refresh = () => void check().catch(() => {});
+        window.noteChanged = (id) => {
+            if (id === link.id) refresh();
+        };
+        window.addEventListener('focus', refresh);
+        refresh();
+        return () => {
+            latest++;
+            window.noteChanged = undefined;
+            window.removeEventListener('focus', refresh);
+        };
+    }, [paper, paper?.link, paper?.creating, dialog === 'send']);
+
+    useLayoutEffect(() => {
+        if (!paper || !paper.panel || dialog === 'settings') return;
+        let active = true;
+        void notebooks(host)
+            .then(({ books, selected }) => {
+                if (!active) return;
+                const id = paper.link ? linkedBook : selected;
+                setNotebook(books.find((b) => b.id === id)?.name ?? (id ? 'Notebook unavailable' : ''));
+            })
+            .catch(() => {
+                if (active) setNotebook('');
+            });
+        return () => {
+            active = false;
+        };
+    }, [paper, paper?.panel, paper?.link?.id, linkedBook, dialog === 'settings']);
 
     useLayoutEffect(() => {
         if (pageInput.current && pageInput.current !== document.activeElement)
@@ -631,6 +726,7 @@ function App({ host }: { host: Host }) {
                 viewer.current!.clear();
                 const old = pdf.current;
                 draft.current = null;
+                auto.current = null;
                 pdf.current = null;
                 older.current = [];
                 newer.current = [];
@@ -684,7 +780,11 @@ function App({ host }: { host: Host }) {
             panel('notes');
             insert(editor.current!, body, true);
         }
-        current.edit({ link: { id, body } });
+        auto.current?.stop();
+        setDeleted(false);
+        const previous = current.paper.link;
+        const automatic = previous?.id === id ? previous.auto : action === 'sent';
+        current.edit({ link: { id, body, auto: automatic }, creating: undefined, detached: false });
         setDialog(null);
         if (await current.flush())
             message(
@@ -755,7 +855,7 @@ function App({ host }: { host: Host }) {
         if (ctrl && key === 's') {
             e.preventDefault();
             void checkpoint().then((ok) => {
-                if (ok) message('Saved locally');
+                if (ok) message(paper.link?.body === paper.body ? 'Saved to Inkdrop' : 'Saved locally');
             });
             return;
         }
@@ -846,8 +946,12 @@ function App({ host }: { host: Host }) {
     const occupied =
         !!host.fromNote && papers.some((p) => p.id !== paper?.id && p.link?.id === host.fromNote);
     const mayLink = host.fromNote && !occupied && !linked;
+    const sync = auto.current;
+    function settings() {
+        showMenu();
+        setDialog('settings');
+    }
     const failed = draft.current?.error;
-    const saving = draft.current?.saving;
     const saveError = failed && (
         <section
             key="save-error"
@@ -995,7 +1099,9 @@ function App({ host }: { host: Host }) {
                                         ).map(([z, label]) => (
                                             <button key={z} class="menu-item" onClick={() => zoom(z)}>
                                                 {label}
-                                                {paper.zoom === z && <Check size={15} />}
+                                                {(typeof paper.zoom === 'number' && factor < paper.zoom
+                                                    ? z === 'width'
+                                                    : paper.zoom === z) && <Check size={15} />}
                                             </button>
                                         ))}
                                     </div>
@@ -1135,6 +1241,7 @@ function App({ host }: { host: Host }) {
                                                 action={() => void exportBackup()}
                                             />
                                         )}
+                                        <MenuItem icon={Settings} label="Settings" action={settings} />
                                         <MenuItem
                                             icon={Keyboard}
                                             label="Keyboard shortcuts"
@@ -1171,6 +1278,7 @@ function App({ host }: { host: Host }) {
                     </>
                 )}
                 <div class="window-controls">
+                    {!paper && <IconButton icon={Settings} label="Settings" onClick={settings} />}
                     {focus && (
                         <IconButton
                             icon={PanelTopOpen}
@@ -1282,13 +1390,6 @@ function App({ host }: { host: Host }) {
                                 </button>
                             )}
                             <span />
-                            {linked && (
-                                <IconButton
-                                    icon={ArrowUpRight}
-                                    label="Open note in Inkdrop"
-                                    onClick={() => void close(linked.id)}
-                                />
-                            )}
                         </div>
                         {paper.panel && saveError}
                         <div
@@ -1318,37 +1419,22 @@ function App({ host }: { host: Host }) {
                                 notes={() => panel('notes')}
                             />
                         ) : (
-                            <footer>
-                                <div class="save-status">
-                                    {!failed && <small>{saving ? 'Saving…' : 'Saved locally'}</small>}
-                                    {linked && (
-                                        <small>
-                                            {linked.body === paper.body
-                                                ? 'In Inkdrop'
-                                                : 'Update pending'}
-                                        </small>
-                                    )}
-                                </div>
-                                <button
-                                    disabled={!paper.body.trim() && !linked && !rest.length && !mayLink}
-                                    onClick={() => {
-                                        if (!paper.body.trim() && rest.length) addMarks(rest);
-                                        setToast('');
-                                        setDialog('send');
-                                    }}
-                                >
-                                    <Send />
-                                    {linked
-                                        ? 'Review changes'
-                                        : paper.body.trim()
-                                          ? 'Send to Inkdrop'
-                                          : rest.length
-                                            ? 'Quote and send'
-                                            : mayLink
-                                              ? 'Link current note…'
-                                              : 'Send to Inkdrop'}
-                                </button>
-                            </footer>
+                            <NoteFooter
+                                sync={sync!}
+                                notebook={notebook}
+                                remoteChanged={remoteChanged}
+                                deleted={deleted}
+                                mayLink={!!mayLink}
+                                hasQuotes={!!rest.length}
+                                open={(id) => void close(id)}
+                                settings={settings}
+                                send={() => {
+                                    if (!paper.body.trim() && rest.length) addMarks(rest);
+                                    sync?.stop(false);
+                                    setToast('');
+                                    setDialog('send');
+                                }}
+                            />
                         )}
                     </aside>
                 )}
@@ -1439,7 +1525,7 @@ function App({ host }: { host: Host }) {
             {dialog === 'unsaved' && paper && (
                 <CloseUnsaved
                     error={failed}
-                    saving={!!saving}
+                    saving={!!draft.current?.saving || !!sync?.saving}
                     save={() => host.save(paper.title + ' - Backup', exportMarkdown(paper))}
                     stay={() => setDialog(null)}
                     leave={finishClose}
@@ -1452,6 +1538,7 @@ function App({ host }: { host: Host }) {
                     start={(s) => void startWhole(s)}
                 />
             )}
+            {dialog === 'settings' && <NoteSettings host={host} close={() => setDialog(null)} />}
             {dialog === 'help' && <Shortcuts close={() => setDialog(null)} />}
             {dialog === 'send' && paper && (
                 <SendNote

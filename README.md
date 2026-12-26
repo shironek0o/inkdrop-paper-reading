@@ -28,12 +28,12 @@ If only the shortcut works after an update, save your work and choose **Quit** i
 
 Click **Choose PDF** or drop a PDF into the window.
 
-![The small Open a paper dialog over a sample workspace](docs/welcome.png)
+![Open a paper dialog with the settings gear in the top right](docs/welcome.png)
 
 - Click **×** in the top right to return to Inkdrop. On the welcome screen you can also press **Esc** or click outside the window.
 - The reader remembers your place. Open it from a linked Inkdrop note to return to that paper. Click the paper title to switch papers or open a new PDF.
 - Use **Expand reader** for more room, or **More → Focus mode** to hide the toolbar. Move the pointer to the top to reveal it. **Exit focus** and **×** stay available.
-- Click **Show notes** to write alongside the paper. Drag the divider to resize the notes. In a [narrow window](docs/narrow.png), the notes move below the PDF.
+- Click **Show notes** to write alongside the paper. Drag the divider to resize the notes. In a [narrow window](docs/narrow.png), the notes move below the PDF. The reader fits the page to the available width if needed and restores your zoom when you hide the notes. You can still zoom in while taking notes.
 
 ## Highlight and write
 
@@ -79,11 +79,21 @@ Click a translated paragraph to jump to its approximate source. **Follow PDF** i
 
 ## Keep notes in Inkdrop
 
-The reader saves a **local draft** automatically. To create an Inkdrop note, click **Send to Inkdrop**, choose a notebook and title, then click **Create note**.
+Start writing or click **Add note**. After a short pause, the reader creates one private Markdown note for the paper in the top-level **Papers** notebook. It creates the notebook on the first save if needed. Opening a PDF or highlighting a passage alone creates nothing in Inkdrop.
 
-To use an existing note, open it in Inkdrop before opening the reader. Choose **Link current note…**, preview the contents and load or merge them into the local draft. A merge puts the existing text first. Click **Review changes** when you want to update the linked note.
+![Default notebook and automatic saving in the reader settings](docs/note-settings.png)
 
-If both copies changed, [compare them side by side](docs/compare.png). You can save a new note or load the Inkdrop version. Loading it backs up your previous draft. Use **More → Export draft backup** to retrieve the latest backup, or undo the import in the editor. The plugin blocks overwrites of public, trashed or conflicting notes and checks for unsaved edits.
+Click the **gear** in the notes footer or choose **More → Settings**. The gear is also available before opening a PDF.
+
+- **Default notebook** selects an existing notebook, including nested notebooks. The choice follows renames. Changing it leaves existing notes in place. If the notebook disappears, choose a new one before saving.
+- **Auto-save notes to Inkdrop** is on by default. Turn it off for local drafts and use **Send to Inkdrop** or **Review** to save manually. A one-time notebook choice in the send dialog leaves your default unchanged.
+- **In Inkdrop** means the reader saved the note to the Inkdrop app. Click the notebook name next to the arrow to open the note. Inkdrop handles sync between devices.
+
+Drafts and links from versions before 1.2 keep their manual workflow. To link a note you already have, open it in Inkdrop before opening the reader. Choose **Link current note…**, preview the contents and load or merge them into the local draft. A merge puts the existing text first. These links require **Review** before updating the Inkdrop note.
+
+If the Inkdrop copy changed, auto-save pauses. Click **Review** to [compare versions](docs/compare.png). You can save a new note or load the Inkdrop version. Loading it backs up your previous draft. Use **More → Export draft backup** to retrieve the latest backup, or undo the import in the editor. Undo keeps the restored draft local until you review it. An empty draft never automatically clears a linked note. The plugin blocks overwrites of public, trashed or conflicting notes and checks for unsaved edits.
+
+Moving a linked note to Trash or deleting it clears the saved text from the reader. If you have unsent changes, the reader keeps the draft locally until you choose **Save as new note**. Your PDF, reading position and highlights stay on this device.
 
 ### If a draft cannot be saved
 
@@ -94,7 +104,7 @@ Try **Retry** after freeing up space. If a save fails or stops responding when y
 ### Local files and sync
 
 - A copy of the PDF, reading position, highlights, draft, backup and full translation stay in the `paper-reading` IndexedDB database in this Inkdrop profile. Moving the original file does not break the local copy.
-- Inkdrop syncs the Markdown you send, including quoted text and page links. To jump to the highlighted coordinates, you need the local paper and its marks. Use **More → Export Markdown** to include uncited highlights.
+- Inkdrop syncs the Markdown saved to the notebook, including quoted text and page links. To jump to the highlighted coordinates, you need the local paper and its marks. Use **More → Export Markdown** to include uncited highlights.
 - To delete a paper from this device, click its title and choose **Remove local copy…**. Export anything you want to keep first. Removal includes the local draft, backup, highlights and translation. The original PDF and notes already saved to Inkdrop are preserved.
 
 ## Optional shortcuts

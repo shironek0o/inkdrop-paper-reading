@@ -23,13 +23,16 @@ export type Paper = {
     body: string;
     cursor: number;
     marks: Mark[];
-    link?: { id: string; body: string };
+    link?: { id: string; body: string; auto?: boolean };
+    creating?: { id: string; body: string };
+    // Don't recreate a deleted note from unsent edits.
+    detached?: boolean;
     backup?: string;
 };
 
 export type Book = { id: string; name: string };
 export type RemoteNote = { id: string; rev: string; title: string; body: string };
-export type Destination = { book: string; title: string } | { id: string; rev: string };
+export type Destination = { book: string; title: string; newId?: string } | { id: string; rev: string };
 export type Jump = { paper: string; mark: string; page: number };
 export class ReaderError extends Error {
     name = 'ReaderError';
@@ -44,6 +47,11 @@ export type Host = {
     fromNote?: string;
     jump?: Jump;
     books(): Promise<Book[]>;
+    ensurePapers(): Promise<string>;
+    autoSave: boolean;
+    setAutoSave(value: boolean): void;
+    inspect(id: string): Promise<{ book: string; body: string } | null>;
+    newNoteId(): Promise<string>;
     read(id: string): Promise<RemoteNote>;
     write(to: Destination, body: string): Promise<string>;
     copy(text: string): void;
@@ -56,6 +64,7 @@ declare global {
     interface Window {
         launchReader: (host: Host) => void;
         closeReader?: () => Promise<void>;
+        noteChanged?: (id: string) => void;
     }
 }
 

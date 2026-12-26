@@ -22,6 +22,14 @@ declare global {
                 }
             >;
             editing?: { _id: string; body: string };
+            books: { _id: string; name: string; parentBookId?: string | null }[];
+            notify(id: string): void;
+            autoSave: boolean;
+            loading?: boolean;
+            readFailure?: boolean;
+            pauseWrite?: boolean;
+            resumeWrite?: () => void;
+            opened?: string;
             error: string;
             copy: string;
             closed: number;
@@ -67,17 +75,18 @@ const testReact = buildSync({
     bundle: true,
     write: false,
 }).outputFiles[0].text;
-async function launch(page: Page) {
+async function launch(page: Page, automatic = false) {
     await page.addInitScript({ content: testReact + ';window.testReact = testReact;' });
     await page.exposeFunction('readReader', () => readFile('lib/reader.html', 'utf8'));
     await page.goto(pathToFileURL(resolve('tests/host.html')).href);
+    if (!automatic) await page.evaluate(() => (window.fixture.autoSave = false));
     await page.locator('.paper-reading-button').click();
     const r = page.frameLocator('#paper-reading iframe');
     await expect(button(r, 'Choose PDF')).toBeEnabled();
     return r;
 }
-async function open(page: Page) {
-    const r = await launch(page);
+async function open(page: Page, automatic = false) {
+    const r = await launch(page, automatic);
     await r.locator('input[type=file]').setInputFiles(await examplePdf());
     await expect(r.getByText(sentence, { exact: true })).toBeVisible();
     return r;
@@ -173,6 +182,463 @@ test('Mouse-only reading, expand, restore and close preserve the page and draft'
     );
     await button(r, 'Back to Inkdrop').click();
     await expect(dialog).toHaveCount(0);
+});
+
+test('Opening notes at 170% fits the entire page and restores the reading position and zoom', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 1594, height: 1386 });
+    const r = await open(page);
+    await r.locator('.zoom').click();
+    await button(r, '150%').click();
+    await page.keyboard.press('Control+=');
+    await page.keyboard.press('Control+=');
+    const zoom = r.locator('.zoom');
+    await expect(zoom).toHaveText('170%');
+    await goTo(page, r, 2);
+    const view = r.locator('.pdf-area');
+    const second = r.locator('.page[data-page-number="2"]');
+    await view.evaluate((el) => (el.scrollTop += 256));
+    const position = () =>
+        second.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            const viewport = el.closest('.pdf-area')!;
+            return (viewport.getBoundingClientRect().top - rect.top) / rect.height;
+        });
+    const top = await position();
+    const overflow = () => view.evaluate((el) => el.scrollWidth - el.clientWidth);
+    await button(r, 'Show notes').click();
+    await expect.poll(overflow).toBe(0);
+    await expect(zoom).not.toHaveText('170%');
+    await expect.poll(position).toBeCloseTo(top, 2);
+    const divider = (await r.getByRole('separator').boundingBox())!;
+    const x = divider.x + divider.width / 2;
+    await page.mouse.move(x, divider.y + 24);
+    await page.mouse.down();
+    await page.mouse.move(x - 142, divider.y + 24, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(overflow).toBe(0);
+    await expect.poll(position).toBeCloseTo(top, 2);
+    await button(r, 'Back to Inkdrop').click();
+    await page.locator('.paper-reading-button').click();
+    await expect(button(r, 'Hide notes')).toBeVisible();
+    await expect.poll(overflow).toBe(0);
+    await button(r, 'Hide notes').click();
+    await expect(zoom).toHaveText('170%');
+    await expect.poll(position).toBeCloseTo(top, 2);
+    await button(r, 'Show notes').click();
+    await expect.poll(overflow).toBe(0);
+    await page.setViewportSize({ width: 830, height: 930 });
+    await expect(r.getByRole('separator')).toHaveAttribute('aria-orientation', 'horizontal');
+    await expect.poll(overflow).toBe(0);
+    await button(r, 'Hide notes').click();
+    await expect(zoom).toHaveText('170%');
+    await button(r, 'Show notes').click();
+    await expect.poll(overflow).toBe(0);
+    await zoom.click();
+    await button(r, '200%').click();
+    await expect(zoom).toHaveText('200%');
+    await zoom.click();
+    await button(r, 'Fit width').click();
+    await expect.poll(overflow).toBe(0);
+});
+
+test('Switching papers with different panel layouts does not copy the previous reading position', async ({
+    page,
+}) => {
+    const r = await open(page, true);
+    await r.locator('.zoom').click();
+    await button(r, '200%').click();
+    await button(r, 'Show notes').click();
+    await r.getByLabel('Go to page').fill('2');
+    await r.getByLabel('Go to page').press('Enter');
+    const area = r.locator('.pdf-area');
+    await area.evaluate((el) => (el.scrollTop += 230));
+    const before = await area.evaluate((el) => el.scrollTop);
+    await r.locator('input[type=file]').setInputFiles(await examplePdf('A different paper'));
+    await expect(button(r, 'Recent papers')).toContainText('A different paper');
+    await expect(r.locator('.pending')).toHaveCount(0);
+    await expect(r.getByLabel('Go to page')).toHaveValue('1');
+    await expect.poll(() => area.evaluate((el) => el.scrollTop)).toBeLessThan(2);
+    await button(r, 'Recent papers').click();
+    await r.getByText('A quiet reading test', { exact: true }).click();
+    await expect(button(r, 'Hide notes')).toBeVisible();
+    await expect(r.locator('.pending')).toHaveCount(0);
+    await expect(r.getByLabel('Go to page')).toHaveValue('2');
+    await expect
+        .poll(() => area.evaluate((el, previous) => Math.abs(el.scrollTop - previous), before))
+        .toBeLessThan(4);
+});
+
+async function sendDraft(page: Page, r: FrameLocator, body: string) {
+    await button(r, 'Show notes').click();
+    await r.locator('.cm-content').fill(body);
+    await button(r, 'Send to Inkdrop').click();
+    await r.getByLabel('Notebook', { exact: true }).selectOption('book:1');
+    await button(r, 'Create note').click();
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+}
+
+test('A trashed note stops appearing in the reader when the paper reopens', async ({ page }) => {
+    const r = await open(page);
+    await sendDraft(page, r, 'A deleted note.');
+    await button(r, 'Back to Inkdrop').click();
+    await page.evaluate(() => (window.fixture.db['note:1'].bookId = 'trash'));
+    await page.locator('.paper-reading-button').click();
+    await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+    await expect(r.locator('.cm-content')).not.toContainText('A deleted note.');
+    await expect(button(r, 'Open note in Inkdrop')).toHaveCount(0);
+    await expect(r.locator('.save-status')).not.toContainText('In Inkdrop');
+    expect(await page.evaluate(() => window.fixture.db['note:1'].bookId)).toBe('trash');
+});
+
+test('A live deletion clears only the linked text and leaves its highlights and PDF intact', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await select(page, r);
+    await button(r, 'Yellow highlighter').click();
+    await sendDraft(page, r, 'Do not bring this back');
+    await page.evaluate(() => {
+        window.fixture.notify('note:unrelated');
+        window.fixture.db['note:1'].share = 'public';
+        window.fixture.notify('note:1');
+    });
+    await expect(r.locator('.cm-content')).toHaveText('Do not bring this back');
+    await page.evaluate(() => {
+        delete window.fixture.db['note:1'];
+        window.fixture.notify('note:1');
+    });
+    await expect(button(r, 'Open note in Inkdrop')).toHaveCount(0);
+    await expect(r.locator('.cm-content')).not.toContainText('Do not bring this back');
+    await r.locator('.cm-content').click();
+    await page.keyboard.press('Control+z');
+    await expect(r.locator('.cm-content')).not.toContainText('Do not bring this back');
+    await expect(r.locator('.mark')).toHaveCount(1);
+    await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+});
+
+test('Read failures preserve the link. Deleting a note with local edits leaves a draft without recreating the note', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await sendDraft(page, r, 'Saved text');
+    await r.locator('.cm-content').fill('Unsaved changes');
+    await button(r, 'Back to Inkdrop').click();
+    await page.evaluate(() => {
+        window.fixture.readFailure = true;
+        window.fixture.db['note:1'].bookId = 'trash';
+    });
+    await page.locator('.paper-reading-button').click();
+    await expect(r.locator('.cm-content')).toHaveText('Unsaved changes');
+    await expect(button(r, 'Open note in Inkdrop')).toBeVisible();
+    await button(r, 'Back to Inkdrop').click();
+    await page.evaluate(() => {
+        window.fixture.readFailure = false;
+        window.fixture.loading = true;
+    });
+    await page.locator('.paper-reading-button').click();
+    await expect(button(r, 'Open note in Inkdrop')).toBeVisible();
+    await page.evaluate(() => {
+        window.fixture.loading = false;
+        window.fixture.notify('note:1');
+    });
+    await expect(button(r, 'Open note in Inkdrop')).toHaveCount(0);
+    await expect(r.locator('.cm-content')).toHaveText('Unsaved changes');
+    await r.locator('.cm-content').fill('Keep this local');
+    await button(r, 'Back to Inkdrop').click();
+    expect(await page.evaluate(() => Object.keys(window.fixture.db))).toEqual(['note:1']);
+    expect(await page.evaluate(() => window.fixture.db['note:1'].body)).toBe('Saved text');
+    await page.locator('.paper-reading-button').click();
+    await expect(r.locator('.cm-content')).toHaveText('Keep this local');
+});
+
+test('First writing creates a single note in Papers. Edits during creation and closing reach the same note', async ({
+    page,
+}) => {
+    const r = await open(page, true);
+    await button(r, 'Show notes').click();
+    const status = r.locator('.save-status');
+    await expect(status).toContainText('Papers');
+    await expect(status).toContainText('Auto-save on');
+    const editor = r.locator('.cm-content');
+    await editor.fill('  ');
+    await button(r, 'Back to Inkdrop').click();
+    expect(await page.evaluate(() => window.fixture.books)).toHaveLength(2);
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+    await page.locator('.paper-reading-button').click();
+    await page.evaluate(() => (window.fixture.pauseWrite = true));
+    await editor.fill('An idea');
+    await expect.poll(() => page.evaluate(() => !!window.fixture.resumeWrite)).toBe(true);
+    await editor.fill('A better idea');
+    await page.evaluate(() => {
+        window.fixture.pauseWrite = false;
+        window.fixture.resumeWrite!();
+    });
+    await expect(status).toContainText('In Inkdrop');
+    await expect(editor).toBeFocused();
+    await expect
+        .poll(() => page.evaluate(() => window.fixture.db['note:1'].body))
+        .toBe('A better idea');
+    await editor.fill('Latest, just before leaving.');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    const { db, books } = await page.evaluate(() => ({
+        db: window.fixture.db,
+        books: window.fixture.books,
+    }));
+    expect(books).toHaveLength(3);
+    expect(books[2]).toMatchObject({ name: 'Papers', parentBookId: null });
+    expect(Object.keys(db)).toEqual(['note:1']);
+    expect(db['note:1']).toMatchObject({
+        bookId: books[2]._id,
+        title: 'A quiet reading test',
+        body: 'Latest, just before leaving.',
+        share: 'private',
+    });
+});
+
+test('Settings bind an existing notebook by id, follow renames, and leave existing notes in place', async ({
+    page,
+}) => {
+    const r = await launch(page, true);
+    await button(r, 'Settings').click();
+    const picker = r.getByLabel('Default notebook', { exact: true });
+    await expect(picker).toHaveValue('new-papers');
+    await picker.selectOption({ label: '研究 / 閱讀' });
+    await button(r, 'Save settings').click();
+    await r.locator('input[type=file]').setInputFiles(await examplePdf());
+    await select(page, r);
+    await button(r, 'Add note').click();
+    const status = r.locator('.save-status');
+    await expect(status).toContainText('In Inkdrop');
+    await expect(status).toContainText('研究 / 閱讀');
+    expect(await page.evaluate(() => window.fixture.db['note:1'].body)).toContain(sentence);
+    await button(r, 'Back to Inkdrop').click();
+    await page.evaluate(() => (window.fixture.books[1].name = 'Reading'));
+    await page.locator('.paper-reading-button').click();
+    await expect(status).toContainText('研究 / Reading');
+    await button(r, 'More').click();
+    await button(r, 'Settings').click();
+    await expect(picker).toHaveValue('book:2');
+    await picker.selectOption('book:1');
+    await button(r, 'Save settings').click();
+    await r.locator('.cm-content').fill('Keep this note in the original notebook.');
+    await r.locator('input[type=file]').setInputFiles(await examplePdf('A second paper'));
+    await expect(button(r, 'Recent papers')).toContainText('A second paper');
+    await button(r, 'Show notes').click();
+    await r.locator('.cm-content').fill('Second note.');
+    await expect(status).toContainText('In Inkdrop');
+    const db = await page.evaluate(() => window.fixture.db);
+    expect(db['note:1']).toMatchObject({
+        bookId: 'book:2',
+        body: 'Keep this note in the original notebook.',
+    });
+    expect(db['note:2']).toMatchObject({ bookId: 'book:1', body: 'Second note.' });
+    expect(await page.evaluate(() => window.fixture.books)).toHaveLength(2);
+});
+
+test('A missing default notebook pauses automatic creation until the user chooses a destination', async ({
+    page,
+}) => {
+    const r = await open(page, true);
+    await button(r, 'Show notes').click();
+    const status = r.locator('.save-status');
+    await button(r, 'Note settings').click();
+    await r.getByLabel('Default notebook', { exact: true }).selectOption('book:2');
+    await button(r, 'Save settings').click();
+    await page.evaluate(() => window.fixture.books.pop());
+    await r.locator('.cm-content').fill('Wait until I choose another notebook.');
+    await expect(status).toContainText('Auto-save paused');
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+    await button(r, 'Send to Inkdrop').click();
+    await expect(r.getByLabel('Notebook', { exact: true })).toHaveValue('');
+    await expect(button(r, 'Create note')).toBeDisabled();
+    await r.getByLabel('Notebook', { exact: true }).selectOption('book:1');
+    await button(r, 'Create note').click();
+    await expect(status).toContainText('In Inkdrop');
+    await button(r, 'Note settings').click();
+    await expect(r.getByLabel('Default notebook', { exact: true })).toHaveValue('');
+});
+
+test('The auto-save switch persists, and manual creation defaults to Papers even with an empty library', async ({
+    page,
+}) => {
+    const r = await open(page, true);
+    await page.evaluate(() => (window.fixture.books = []));
+    await button(r, 'More').click();
+    await button(r, 'Settings').click();
+    const check = r.getByRole('checkbox', { name: 'Auto-save notes to Inkdrop' });
+    await expect(check).toBeChecked();
+    await check.uncheck();
+    await button(r, 'Save settings').click();
+    await button(r, 'Show notes').click();
+    await r.locator('.cm-content').fill('Local only for now.');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+    expect(await page.evaluate(() => window.fixture.books)).toHaveLength(0);
+    await page.locator('.paper-reading-button').click();
+    await button(r, 'Note settings').click();
+    await expect(check).not.toBeChecked();
+    await button(r, 'Cancel').click();
+    await button(r, 'Send to Inkdrop').click();
+    await expect(r.getByLabel('Notebook', { exact: true })).toHaveValue('new-papers');
+    await button(r, 'Create note').click();
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+    expect(await page.evaluate(() => window.fixture.books[0].name)).toBe('Papers');
+});
+
+test('Auto-save pauses on remote changes and never clears a note or recreates a deleted draft', async ({
+    page,
+}) => {
+    const r = await open(page, true);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    const status = r.locator('.save-status');
+    await editor.fill('Base');
+    await expect(status).toContainText('In Inkdrop');
+    await editor.fill('');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.db['note:1'].body)).toBe('Base');
+    await page.locator('.paper-reading-button').click();
+    await editor.fill('Only in reader');
+    await page.evaluate(() => {
+        Object.assign(window.fixture.db['note:1'], { body: 'Only in Inkdrop', _rev: 'external' });
+    });
+    await expect(status).toContainText('Changed in Inkdrop');
+    await button(r, 'Review changes').click();
+    await expect(r.locator('.versions')).toContainText('Only in Inkdrop');
+    await expect(button(r, 'Update note')).toHaveCount(0);
+    await button(r, 'Close').click();
+    await page.evaluate(() => {
+        window.fixture.db['note:1'].bookId = 'trash';
+        window.fixture.notify('note:1');
+    });
+    await expect(status).toContainText('Draft kept here');
+    await expect(button(r, 'Save as new note')).toBeVisible();
+    await editor.fill('Keep me local');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    const db = await page.evaluate(() => window.fixture.db);
+    expect(Object.keys(db)).toEqual(['note:1']);
+    expect(db['note:1']).toMatchObject({ body: 'Only in Inkdrop', bookId: 'trash' });
+});
+
+test('Enabling automatic saves leaves an existing local draft alone until explicitly sent', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.fill('Original local draft');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.evaluate(() => (window.fixture.autoSave = true));
+    await page.locator('.paper-reading-button').click();
+    await expect(editor).toHaveText('Original local draft');
+    await editor.fill('An edit to the old draft');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+    await page.locator('.paper-reading-button').click();
+    await expect(button(r, 'Send to Inkdrop')).toBeEnabled();
+    await button(r, 'Send to Inkdrop').click();
+    await button(r, 'Create note').click();
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+    await button(r, 'Open note in Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.opened)).toBe('note:1');
+});
+
+test('A failed automatic update can be reviewed on reopen without losing local work', async ({
+    page,
+}) => {
+    const r = await open(page, true);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.fill('First version');
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+    await page.evaluate(() => (window.fixture.readFailure = true));
+    await editor.fill('Pending work');
+    await expect(r.locator('.save-status')).toContainText('Auto-save paused');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.db['note:1'].body)).toBe('First version');
+    await page.evaluate(() => (window.fixture.readFailure = false));
+    await page.locator('.paper-reading-button').click();
+    await expect(editor).toHaveText('Pending work');
+    await button(r, 'Review changes').click();
+    await expect(r.locator('.versions')).toContainText('First version');
+    await button(r, 'Update note').click();
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+    expect(await page.evaluate(() => window.fixture.db['note:1'].body)).toBe('Pending work');
+});
+
+test('Undoing a loaded version keeps the earlier draft local until reviewed', async ({ page }) => {
+    const r = await open(page, true);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.fill('Earlier work');
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+    await page.evaluate(() => {
+        Object.assign(window.fixture.db['note:1'], { body: 'New work in Inkdrop', _rev: 'new' });
+        window.fixture.notify('note:1');
+    });
+    await button(r, 'Review changes').click();
+    await button(r, 'Load Inkdrop version').click();
+    await expect(editor).toHaveText('New work in Inkdrop');
+    await editor.click();
+    await page.keyboard.press('Control+z');
+    await expect(editor).toHaveText('Earlier work');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.db['note:1'].body)).toBe('New work in Inkdrop');
+    await page.locator('.paper-reading-button').click();
+    await expect(editor).toHaveText('Earlier work');
+    await expect(button(r, 'Review changes')).toBeEnabled();
+});
+
+test('Switching on auto-save mid-draft still requires a manual first send', async ({ page }) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.fill('Personal draft');
+    await button(r, 'Note settings').click();
+    await r.getByRole('checkbox', { name: 'Auto-save notes to Inkdrop' }).check();
+    await button(r, 'Save settings').click();
+    await editor.fill('Personal draft updated');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+});
+
+test('An interrupted first save recovers its link even if the write finishes after the reader closes', async ({
+    page,
+}) => {
+    const r = await open(page, true);
+    await button(r, 'Show notes').click();
+    await page.evaluate(() => (window.fixture.pauseWrite = true));
+    await r.locator('.cm-content').fill('Only one copy');
+    await expect.poll(() => page.evaluate(() => !!window.fixture.resumeWrite)).toBe(true);
+    await button(r, 'Back to Inkdrop').click();
+    await expect(button(r, 'Close anyway')).toBeVisible({ timeout: 8000 });
+    await button(r, 'Close anyway').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.evaluate(() => {
+        window.fixture.pauseWrite = false;
+        window.fixture.resumeWrite!();
+    });
+    await expect.poll(() => page.evaluate(() => Object.keys(window.fixture.db))).toEqual(['note:1']);
+    await page.locator('.paper-reading-button').click();
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+    await r.locator('.cm-content').fill('Same note, revised.');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    const db = await page.evaluate(() => window.fixture.db);
+    expect(Object.keys(db)).toEqual(['note:1']);
+    expect(db['note:1'].body).toBe('Same note, revised.');
 });
 
 test('Only an explicit selection goes to Gemini, and changing the service waits for consent', async ({
@@ -528,7 +994,8 @@ test('Writing is deliberate, conflicting versions can be kept separately and pag
     await expect(r.locator('.cm-content')).toBeFocused();
     await page.keyboard.insertText('First idea.');
     await button(r, 'Send to Inkdrop').click();
-    await expect(button(r, 'Create note')).toBeDisabled();
+    await expect(r.getByLabel('Notebook', { exact: true })).toHaveValue('new-papers');
+    await expect(button(r, 'Create note')).toBeEnabled();
     await r.getByLabel('Notebook', { exact: true }).selectOption({ label: '研究 / 閱讀' });
     await button(r, 'Create note').click();
     await expect(r.locator('.save-status')).toContainText('In Inkdrop');
@@ -901,8 +1368,12 @@ test('Importing remote changes leaves a durable backup and a single undo step', 
     await button(r, 'Send to Inkdrop').click();
     await r.getByLabel('Notebook', { exact: true }).selectOption('book:1');
     await button(r, 'Create note').click();
-    await expect(button(r, 'Review changes')).toBeVisible();
-    await page.evaluate(() => (window.fixture.db['note:1'].body = 'Another draft.'));
+    await expect(button(r, 'Open note in Inkdrop')).toBeVisible();
+    await expect(button(r, 'Review changes')).toHaveCount(0);
+    await page.evaluate(() => {
+        window.fixture.db['note:1'].body = 'Another draft.';
+        window.fixture.notify('note:1');
+    });
     await button(r, 'Review changes').click();
     await expect(r.locator('.versions mark').first()).toContainText('Keep this first draft.');
     await button(r, 'Load Inkdrop version').click();

@@ -24,6 +24,14 @@
             // The plugin entry, iframe and PDF worker are real. Fake only the Inkdrop APIs.
             const state = (window.fixture = {
                 db: {},
+                books: [
+                    { _id: 'book:1', name: '研究' },
+                    { _id: 'book:2', parentBookId: 'book:1', name: '閱讀' },
+                ],
+                autoSave: window.module.exports.config.autoSave.default,
+                notify(id) {
+                    state.onNoteChange?.({ id });
+                },
                 inputs: [],
                 files: [],
                 fail: false,
@@ -101,19 +109,43 @@
                 clipboard: { writeText: (t) => (state.copy = t) },
                 appDelegate: { openExternal: (url) => (state.url = url) },
                 store: { getState: () => ({ editingNote: state.editing }) },
+                config: {
+                    get: () => state.autoSave,
+                    set(_, value) {
+                        state.autoSave = value;
+                        return true;
+                    },
+                },
                 localDB: {
+                    isLoaded: async () => !state.loading,
+                    onNoteChange(callback) {
+                        state.onNoteChange = callback;
+                        return { dispose: () => delete state.onNoteChange };
+                    },
                     books: {
-                        all: async () => [
-                            { _id: 'book:1', name: '研究' },
-                            { _id: 'book:2', parentBookId: 'book:1', name: '閱讀' },
-                        ],
+                        all: async () => structuredClone(state.books),
+                        createId: () => 'book:' + (state.books.length + 1),
+                        async put(book) {
+                            state.books.push(book);
+                            return { ok: true, id: book._id };
+                        },
                     },
                     notes: {
-                        get: async (id) => structuredClone(state.db[id]),
+                        get: async (id) => {
+                            if (state.readFailure) throw new Error('Database unavailable');
+                            return structuredClone(
+                                Array.isArray(id)
+                                    ? id.map((key) => state.db[key]).filter(Boolean)
+                                    : state.db[id],
+                            );
+                        },
                         createId: async () => 'note:' + (Object.keys(state.db).length + 1),
                         put: async (note) => {
+                            if (state.pauseWrite)
+                                await new Promise((resolve) => (state.resumeWrite = resolve));
                             if (note._rev !== state.db[note._id]?._rev) throw new Error('conflict');
                             state.db[note._id] = { ...note, _rev: crypto.randomUUID() };
+                            state.notify(note._id);
                             return { ok: true, id: note._id };
                         },
                     },

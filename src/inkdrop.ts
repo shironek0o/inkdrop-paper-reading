@@ -23,12 +23,47 @@ function folderNames(books: { _id: string; name: string; parentBookId?: string |
 
 export function inkdrop(
     env: Environment,
-): Pick<Host, 'books' | 'read' | 'write' | 'copy' | 'external' | 'save'> {
+): Pick<
+    Host,
+    | 'books'
+    | 'ensurePapers'
+    | 'autoSave'
+    | 'setAutoSave'
+    | 'inspect'
+    | 'newNoteId'
+    | 'read'
+    | 'write'
+    | 'copy'
+    | 'external'
+    | 'save'
+> {
     const { books, notes } = env.localDB;
+    const autoKey = 'paper-reading.autoSave';
+    async function ready() {
+        if (!(await env.localDB.isLoaded())) throw new Error('Inkdrop is still loading.');
+    }
+    async function ensurePapers() {
+        await ready();
+        const root = (await books.all()).find(
+            (b) => !b.parentBookId && b.name.trim().toLowerCase() === 'papers',
+        );
+        if (root) return root._id;
+        const now = Date.now();
+        const result = await books.put({
+            _id: await books.createId(),
+            name: 'Papers',
+            parentBookId: null,
+            createdAt: now,
+            updatedAt: now,
+        });
+        if (!result.ok) throw new Error('Could not create the Papers notebook.');
+        return result.id;
+    }
+    let creating: Promise<string> | undefined;
     async function getNote(id: string) {
         const note = await notes.get(id);
         if (
-            !note._rev ||
+            !note?._rev ||
             !note.bookId.startsWith('book:') ||
             note.share === 'public' ||
             note._conflicts?.length
@@ -44,7 +79,29 @@ export function inkdrop(
         return note;
     }
     return {
+        autoSave: env.config.get<boolean>(autoKey) ?? true,
+        setAutoSave(value) {
+            if (!env.config.set(autoKey, value)) throw new Error('Could not save settings.');
+        },
         books: async () => folderNames(await books.all()),
+        async newNoteId() {
+            await ready();
+            return notes.createId();
+        },
+        ensurePapers() {
+            return (creating ??= ensurePapers().finally(() => {
+                creating = undefined;
+            }));
+        },
+        async inspect(id) {
+            await ready();
+            // A successful batch lookup omits deleted IDs. Read failures must never clear a draft.
+            const rows = await notes.get([id]);
+            if (!Array.isArray(rows)) throw new Error('Could not check the linked note.');
+            const note = rows[0];
+            if (!note) return null;
+            return { book: note.bookId, body: note.body };
+        },
         async read(id) {
             const note = await getNote(id);
             return { id, rev: note._rev!, title: note.title, body: note.body };
@@ -55,7 +112,7 @@ export function inkdrop(
                 'id' in to
                     ? await getNote(to.id)
                     : {
-                          _id: await notes.createId(),
+                          _id: to.newId ?? (await notes.createId()),
                           title: to.title,
                           bookId: to.book,
                           doctype: 'markdown',
