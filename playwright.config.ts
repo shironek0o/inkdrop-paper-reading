@@ -6,7 +6,10 @@ export default defineConfig({
     fullyParallel: true,
     use: {
         viewport: { width: 1366, height: 768 },
-        launchOptions: { executablePath: process.env.BROWSER_EXE },
+        launchOptions: {
+            executablePath: process.env.BROWSER_EXE,
+            ignoreDefaultArgs: ['--hide-scrollbars'],
+        },
         screenshot: 'only-on-failure',
     },
 });

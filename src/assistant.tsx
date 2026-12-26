@@ -3,55 +3,69 @@ import type { ComponentChildren } from 'preact';
 import { Check, ChevronDown, Copy, NotebookPen, RotateCw, Square, X } from 'lucide-preact';
 import { errorMessage, services, type Service, type Task } from './ai.ts';
 import { clamp, literal, type Host } from './model.ts';
-import { normalizeText, type SelectionAt } from './selection.ts';
+import { contextText, type SelectionAt } from './selection.ts';
 import { IconButton } from './ui.tsx';
 
 export function Float({
-    area,
+    selection,
     card = false,
     children,
 }: {
-    area: DOMRect;
+    selection: SelectionAt;
     card?: boolean;
     children: ComponentChildren;
 }) {
+    const { bounds: area, column } = selection;
     const ref = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         const el = ref.current!;
+        const view = document.querySelector('.pdf-area')!.getBoundingClientRect();
+        const top = view.top + 8;
+        const bottom = (view.height < 240 ? innerHeight : view.bottom) - 8;
+        const right = view.width >= el.offsetWidth + 20 ? view.right : innerWidth;
         const place = () => {
-            const above = area.top - 18,
-                below = innerHeight - area.bottom - 18;
+            const above = area.top - top - 10,
+                below = bottom - area.bottom - 10;
             const w = el.offsetWidth;
             const desired = card
-                ? Math.min(Math.max(164, el.scrollHeight + 2), 300, innerHeight - 24)
+                ? Math.min(Math.max(164, el.scrollHeight + 2), 300, bottom - top)
                 : el.offsetHeight;
-            let x = clamp(area.x + (area.width - w) / 2, 10, innerWidth - w - 10);
+            let x = clamp(area.x + (area.width - w) / 2, 10, right - w - 10);
             let y: number;
-            if (below < desired && above >= desired) {
+            // Leave the rest of the active column visible for reading.
+            if (
+                column &&
+                (column.side === 'left' ? view.right - column.middle : column.middle - view.left) >
+                    w + 36
+            ) {
+                x = column.side === 'left' ? column.middle + 24 : column.middle - w - 24;
+                if (card) el.style.maxHeight = Math.min(480, bottom - top) + 'px';
+                y = area.top;
+            } else if (below < desired && above >= desired) {
                 if (card) el.style.maxHeight = Math.min(480, above) + 'px';
                 y = area.top - el.offsetHeight - 10;
             } else if (below >= desired) {
                 if (card) el.style.maxHeight = Math.min(480, below) + 'px';
                 y = area.bottom + 10;
-            } else if (area.right + w + 20 < innerWidth || area.left > w + 20) {
-                if (card) el.style.maxHeight = Math.min(480, innerHeight - 24) + 'px';
-                x = area.right + w + 20 < innerWidth ? area.right + 10 : area.left - w - 10;
-                y = clamp(area.top, 10, innerHeight - desired - 10);
+            } else if (area.right + w + 20 < right || area.left > w + 20) {
+                if (card) el.style.maxHeight = Math.min(480, bottom - top) + 'px';
+                x = area.right + w + 20 < right ? area.right + 10 : area.left - w - 10;
+                y = area.top;
             } else {
                 // On small screens leave as much of a long selection visible as possible.
                 if (card)
                     el.style.maxHeight =
-                        Math.min(480, Math.max(above, below, innerHeight * 0.46)) + 'px';
-                y = above > below ? 8 : innerHeight - el.offsetHeight - 8;
+                        Math.min(480, Math.max(above, below, (bottom - top) * 0.52)) + 'px';
+                y = above > below ? top : bottom - el.offsetHeight;
             }
             el.style.left = x + 'px';
-            el.style.top = clamp(y, 8, innerHeight - el.offsetHeight - 8) + 'px';
+            el.style.top = clamp(y, top, bottom - el.offsetHeight) + 'px';
         };
         const observer = new ResizeObserver(place);
         observer.observe(el);
         place();
         return () => observer.disconnect();
-    }, [area, card]);
+    }, [area, card, column]);
     return (
         <div
             ref={ref}
@@ -72,7 +86,7 @@ function surrounding(selected: SelectionAt) {
         `.page[data-page-number="${first.page}"] .textLayer`,
     );
     if (!layer) return '';
-    const text = normalizeText(layer.innerText);
+    const text = contextText(layer, selected);
     const start = text.indexOf(selected.text);
     if (start < 0 || text.lastIndexOf(selected.text) !== start) return '';
     const end = start + selected.text.length;
@@ -176,7 +190,9 @@ export function Assistant({
         if (initial && !choose) void run('translate');
         return stop;
     }, []);
-    const around = status === 'choose' || status === 'ask' ? surrounding(selected) : '';
+    const reviewQuestion = status === 'choose' && !!question.trim();
+    const around =
+        (status === 'choose' && !reviewQuestion) || status === 'ask' ? surrounding(selected) : '';
     const attach = around && around !== selected.text && (
         <>
             <label class="context">
@@ -191,7 +207,7 @@ export function Assistant({
         </>
     );
     return (
-        <Float area={selected.bounds} card>
+        <Float selection={selected} card>
             <div class="card-head">
                 {status === 'first' ? (
                     <h3>Translate selection</h3>
@@ -233,12 +249,22 @@ export function Assistant({
                         Inkdrop may ask for permission. Your choice is saved after a successful reply.
                     </p>
                     <div class="actions">
-                        <button class="primary" onClick={() => void run(task, '', context)}>
-                            {context && online
-                                ? 'Send selection and context'
-                                : choose || !initial
-                                  ? label
-                                  : label + ' again'}
+                        <button
+                            class="primary"
+                            onClick={() => {
+                                if (reviewQuestion) {
+                                    setOutput('');
+                                    setStatus('ask');
+                                } else void run(task, '', context);
+                            }}
+                        >
+                            {reviewQuestion
+                                ? 'Review question'
+                                : context && online
+                                  ? 'Send selection and context'
+                                  : choose || !initial
+                                    ? label
+                                    : label + ' again'}
                         </button>
                     </div>
                 </>
@@ -266,7 +292,7 @@ export function Assistant({
                             onClick={() => {
                                 setQuestion('');
                                 setContext('');
-                                setStatus('done');
+                                setStatus(output ? 'done' : 'choose');
                             }}
                         >
                             Cancel

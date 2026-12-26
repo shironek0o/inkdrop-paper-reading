@@ -27,6 +27,9 @@ declare global {
             closed: number;
             pauseOnRequest?: number;
             fail: boolean;
+            partial?: string;
+            exportResult?: 'fail' | 'cancel' | 'success' | 'pending';
+            cancelExport?: () => void;
             reply: string;
         };
     }
@@ -79,16 +82,16 @@ async function open(page: Page) {
     await expect(r.getByText(sentence, { exact: true })).toBeVisible();
     return r;
 }
-async function select(page: Page, r: FrameLocator, line = sentence) {
-    const bounds = (await r
-        .locator('.textLayer')
-        .getByText(line, { exact: true })
-        .first()
-        .boundingBox())!;
-    const y = bounds.y + bounds.height / 2;
-    await page.mouse.move(bounds.x + 0.4, y);
+async function select(page: Page, r: FrameLocator, line = sentence, end = line, reverse = false) {
+    const bounds = async (text: string) =>
+        (await r.locator('.textLayer').getByText(text, { exact: true }).first().boundingBox())!;
+    const left = await bounds(line);
+    const right = end === line ? left : await bounds(end);
+    const first: [number, number] = [left.x + 0.4, left.y + left.height / 2];
+    const last: [number, number] = [right.x + right.width - 0.5, right.y + right.height / 2];
+    await page.mouse.move(...(reverse ? last : first));
     await page.mouse.down();
-    await page.mouse.move(bounds.x + bounds.width - 0.5, y, { steps: 14 });
+    await page.mouse.move(...(reverse ? first : last), { steps: 14 });
     await page.mouse.up();
     await expect(r.locator('.selection-bar')).toBeVisible();
 }
@@ -211,6 +214,265 @@ test('Only an explicit selection goes to Gemini, and changing the service waits 
     await page.keyboard.press('t');
     await expect(r.locator('.reply')).toHaveText('這是測試段落的譯文。');
     expect(await page.evaluate(() => window.fixture.inputs[2].program)).toBe('codex');
+});
+
+test('Interleaved columns keep selection, copy, translation and notes in the intended column', async ({
+    page,
+}) => {
+    const r = await launch(page);
+    const pdf = await PDFDocument.create();
+    const sheet = pdf.addPage([612, 792]);
+    const font = await pdf.embedFont(StandardFonts.TimesRoman);
+    const left = [
+        'We observed three main effects.',
+        'The first was easy to reproduce.',
+        'The second required more time.',
+        'We verified both findings.',
+    ];
+    const right = [
+        'The sample was collected earlier.',
+        'Control data remained private.',
+        'A different analysis was needed.',
+        'The model is an approximation.',
+    ];
+    const bold = await pdf.embedFont(StandardFonts.TimesRomanBold);
+    const wide = 'This section spans the full width of the page to introduce the next example.';
+    // Write across each row so the native DOM range includes the opposite column.
+    for (const [i, text] of left.entries()) {
+        const y = 680 - 21 * i;
+        sheet.drawText(text, { x: 50, y, font, size: 14 });
+        // Different fonts make PDF.js split the other lines into separate words.
+        if (i === 0) sheet.drawText(right[i], { x: 325, y, font, size: 14 });
+        else {
+            let x = 325;
+            for (const [j, word] of right[i].split(' ').entries()) {
+                const typeface = j % 2 ? font : bold;
+                sheet.drawText(word, { x, y, font: typeface, size: 14 });
+                x += typeface.widthOfTextAtSize(word + ' ', 14);
+            }
+        }
+    }
+    sheet.drawText(wide, { x: 50, y: 530, font, size: 14 });
+    await r.locator('input[type=file]').setInputFiles({
+        name: 'Two columns.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.from(await pdf.save()),
+    });
+    await expect(r.getByText(left[0], { exact: true })).toBeVisible();
+    const fromLeft = left.slice(0, 3).join(' ');
+    const fromRight = right.slice(0, 3).join(' ');
+
+    await select(page, r, left[0], left[2]);
+    await expect(r.locator('.picked')).toHaveCount(3);
+    await page.keyboard.press('Control+c');
+    expect(await page.evaluate(() => window.fixture.copy)).toBe(fromLeft);
+    await button(r, 'Translate').click();
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toBeVisible();
+    const input = await page.evaluate(() => window.fixture.inputs[0].input);
+    expect(JSON.parse(input).message.content.split('選文：').at(-1)).toBe(fromLeft);
+    const sheetBox = (await r.locator('.page').boundingBox())!;
+    expect((await r.locator('.ai-card').boundingBox())!.x).toBeGreaterThan(
+        sheetBox.x + sheetBox.width / 2,
+    );
+    await button(r, 'Ask').click();
+    await r.getByRole('checkbox', { name: 'Include context' }).check();
+    await expect(r.locator('blockquote')).toContainText(left[3]);
+    await expect(r.locator('blockquote')).not.toContainText(right[0]);
+    await page.keyboard.press('Escape');
+
+    await select(page, r, right[0], 'needed.', true);
+    const bar = (await r.locator('.selection-bar').boundingBox())!;
+    expect(bar.x + bar.width).toBeLessThan(sheetBox.x + sheetBox.width / 2);
+    await button(r, 'Copy selection').click();
+    expect(await page.evaluate(() => window.fixture.copy)).toBe(fromRight);
+    await select(page, r, left[0], right[0]);
+    await button(r, 'Copy selection').click();
+    expect(await page.evaluate(() => window.fixture.copy)).toBe(left[0] + ' ' + right[0]);
+    await select(page, r, wide);
+    await button(r, 'Copy selection').click();
+    expect(await page.evaluate(() => window.fixture.copy)).toBe(wide);
+    await select(page, r, right[0], 'needed.');
+    await button(r, 'Add note').click();
+    await expect(r.locator('.cm-content')).toContainText(fromRight);
+    await expect(r.locator('.cm-content')).not.toContainText(left[1]);
+    await expect(r.locator('.mark.yellow')).toHaveCount(3);
+    expect(await page.evaluate(() => window.fixture.inputs.length)).toBe(1);
+});
+
+test('Small scrolls keep the translation attached. Closing the translation keeps the selected text for notes', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await select(page, r);
+    await button(r, 'Translate').click();
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toBeVisible();
+    const card = r.locator('.ai-card');
+    const before = (await card.boundingBox())!;
+    await r.locator('.pdf-area').evaluate((el) => (el.scrollTop += 38));
+    await expect
+        .poll(async () => Math.round((await card.boundingBox())?.y ?? -1))
+        .toBe(Math.round(before.y) - 38);
+    await button(r, 'Close translation').click();
+    await expect(r.locator('.ai-card')).toHaveCount(0);
+    await button(r, 'Add note').click();
+    await expect(r.locator('.cm-content')).toContainText(sentence);
+    await page.keyboard.press('Escape');
+    await select(page, r, privateText);
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toBeVisible();
+    await r.locator('.pdf-area').evaluate((el) => (el.scrollTop += 620));
+    await expect(card).toHaveCount(0);
+    await expect(r.locator('.picked')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(2);
+});
+
+test('Releasing the mouse over notes keeps only the last PDF selection', async ({ page }) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.fill('Private notes stay out of the translation.');
+    await expect(r.locator('.save-status')).toContainText('Saved locally');
+    const line = (await r.locator('.textLayer').getByText(sentence, { exact: true }).boundingBox())!;
+    const notes = (await editor.boundingBox())!;
+    const y = line.y + line.height / 2;
+    await page.mouse.move(line.x + 0.5, y);
+    await page.mouse.down();
+    await page.mouse.move(line.x + line.width - 0.4, y, { steps: 12 });
+    await page.mouse.move(notes.x + 35, y, { steps: 14 });
+    await page.mouse.up();
+    await expect(r.locator('.selection-bar')).toBeVisible();
+    await expect(r.locator('.picked')).toHaveCount(1);
+    await button(r, 'Translate').click();
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toBeVisible();
+    const data = await page.evaluate(() => window.fixture.inputs[0].input);
+    expect(JSON.parse(data).message.content.split('選文：').at(-1)).toBe(sentence);
+    await button(r, 'Close translation').click();
+    await button(r, 'Add note').click();
+    await expect(editor).toContainText(sentence);
+    await expect(editor).not.toContainText(privateText);
+});
+
+test('Changing service after a failed question keeps it for review and does not resend context', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await select(page, r);
+    await button(r, 'Translate').click();
+    await button(r, 'Translate').click();
+    await button(r, 'Ask').click();
+    const question = 'Why is this distinction important?';
+    const field = r.getByLabel('Ask about the selection');
+    await field.fill(question);
+    await r.getByRole('checkbox', { name: 'Include context' }).check();
+    await page.evaluate(() => (window.fixture.fail = true));
+    await button(r, 'Send question').click();
+    await button(r, 'Change service').click();
+    await r.locator('.providers button').filter({ hasText: 'Codex' }).click();
+    await button(r, 'Review question').click();
+    await expect(field).toHaveValue(question);
+    await expect(r.getByRole('checkbox', { name: 'Include context' })).not.toBeChecked();
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(2);
+    await page.evaluate(() => (window.fixture.fail = false));
+    await button(r, 'Send question').click();
+    await expect(button(r, 'Add to notes')).toBeVisible();
+    const last = await page.evaluate(() => window.fixture.inputs[2]);
+    expect(last.program).toBe('codex');
+    expect(last.input).toContain(question);
+    expect(last.input).toContain(sentence);
+    expect(last.input).not.toContain(privateText);
+});
+
+for (const failed of [false, true]) {
+    const source = failed ? 'an incomplete response' : 'the previous service’s translation';
+    test(`Cancelling a question after switching services never relabels ${source}`, async ({
+        page,
+    }) => {
+        const r = await open(page);
+        await select(page, r);
+        await button(r, 'Translate').click();
+        if (failed) {
+            await button(r, 'Change service').click();
+            await r.locator('.providers button').filter({ hasText: 'Codex' }).click();
+        }
+        await button(r, 'Translate').click();
+        await button(r, 'Ask').click();
+        const field = r.getByLabel('Ask about the selection');
+        await field.fill('Can you explain the main result?');
+        if (failed) {
+            await page.evaluate(() => {
+                window.fixture.partial = 'This answer was interrupted';
+                window.fixture.fail = true;
+            });
+            await button(r, 'Send question').click();
+            await button(r, 'Change service').click();
+        } else await r.locator('button.switch').click();
+        await r
+            .locator('.providers button')
+            .filter({ hasText: failed ? 'Claude Code' : 'Codex' })
+            .click();
+        await button(r, 'Review question').click();
+        await button(r, 'Cancel').click();
+        await expect(r.locator('.providers')).toBeVisible();
+        await expect(r.locator('.reply')).toHaveCount(0);
+        await expect(button(r, 'Add to notes')).toHaveCount(0);
+        expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(failed ? 2 : 1);
+    });
+}
+
+test('Dragging the PDF scrollbar keeps the active translation', async ({ page }) => {
+    const r = await open(page);
+    await select(page, r);
+    await page.evaluate(() => (window.fixture.pauseOnRequest = 1));
+    await button(r, 'Translate').click();
+    await button(r, 'Translate').click();
+    await expect(button(r, 'Stop')).toBeVisible();
+    const view = r.locator('.pdf-area');
+    const box = (await view.boundingBox())!;
+    const x = box.x + box.width - 4;
+    const y = box.y + 24;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 5, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(() => view.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect(button(r, 'Stop')).toBeVisible();
+    expect(await page.evaluate(() => window.fixture.closed)).toBe(0);
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(1);
+    await button(r, 'Stop').click();
+});
+
+test('Back to Inkdrop saves the draft even if the PDF worker stops responding', async ({ page }) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.evaluate(() => {
+        Worker.prototype.postMessage = () => {};
+    });
+    await editor.fill('Still saved with a frozen PDF worker.');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.locator('.paper-reading-button').click();
+    await expect(editor).toHaveText('Still saved with a frozen PDF worker.');
+});
+
+test('Back to Inkdrop still works if importing the next PDF stalls', async ({ page }) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    await r.locator('.cm-content').fill('Saved before opening a second paper.');
+    await expect(r.locator('.save-status')).toContainText('Saved locally');
+    const fileInput = r.locator('input[type=file]');
+    await fileInput.evaluate(() => {
+        File.prototype.arrayBuffer = () => new Promise<ArrayBuffer>(() => {});
+    });
+    await fileInput.setInputFiles(await examplePdf('Slow PDF'));
+    await expect(r.locator('.pending')).toBeVisible();
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Papers' }).click();
+    await expect(r.locator('.cm-content')).toHaveText('Saved before opening a second paper.');
 });
 
 test('Opening, highlighting, typing and reopening keep the original position and note', async ({
@@ -452,6 +714,139 @@ test('Shift T and the arrow open a chooser without sending. Context must be chec
     expect(withContext).toContain('跟下一句有什麼關係？');
 });
 
+async function blockLocalWrites(r: FrameLocator, abort = false) {
+    await r.locator('.cm-content').evaluate((_, abort) => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+            if (this.name !== 'papers' || sessionStorage.getItem('retry')) return put.apply(this, args);
+            if (!abort) throw new DOMException('Quota', 'QuotaExceededError');
+            const request = put.apply(this, args);
+            this.transaction.abort();
+            return request;
+        };
+    }, abort);
+}
+
+test('A failed save offers a safe exit and a Markdown backup without losing the previous version', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.fill('Last saved version.');
+    await expect(r.locator('.save-status')).toContainText('Saved locally');
+    await blockLocalWrites(r);
+    await editor.fill('Unsaved edits.');
+    await expect(r.locator('.inline-error')).toBeVisible();
+    await button(r, 'Back to Inkdrop').click();
+    const modal = r.getByRole('dialog', { name: 'Close without saving?' });
+    await expect(modal.getByRole('button', { name: 'Keep open' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveText('Unsaved edits.');
+    await page.setViewportSize({ width: 440, height: 720 });
+    await page.keyboard.press('Control+Alt+p');
+    await expect(modal).toBeVisible();
+    await expect(button(r, 'Keep open')).toBeFocused();
+    await expect(button(r, 'Keep open')).toHaveCSS('outline-style', 'solid');
+    const backup = modal.getByRole('button', { name: 'Export backup…' });
+    const original = (await backup.boundingBox())!;
+    const discard = (await button(r, 'Discard unsaved changes').boundingBox())!;
+    expect(discard.y - original.y - original.height).toBeGreaterThanOrEqual(16);
+    await page.evaluate(() => (window.fixture.exportResult = 'pending'));
+    await backup.click();
+    await expect(backup).toBeDisabled();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(modal).toBeVisible();
+    await page.evaluate(() => window.fixture.cancelExport!());
+    await expect(button(r, 'Keep open')).toBeFocused();
+    await expect(modal.getByRole('status')).toHaveCount(0);
+    await page.evaluate(() => (window.fixture.exportResult = 'fail'));
+    await backup.click();
+    await expect(modal.getByRole('alert')).toContainText('Backup failed');
+    expect(await backup.boundingBox()).toEqual(original);
+    expect(await page.evaluate(() => window.fixture.files)).toHaveLength(0);
+    await page.evaluate(() => (window.fixture.exportResult = 'success'));
+    await backup.click();
+    await expect(modal.getByRole('status')).toContainText('Backup exported');
+    expect(await page.evaluate(() => window.fixture.files[0].text)).toContain('Unsaved edits.');
+    expect(await backup.boundingBox()).toEqual(original);
+    await page.mouse.click(original.x + original.width / 2, original.y + original.height / 2);
+    await expect.poll(() => page.evaluate(() => window.fixture.files.length)).toBe(2);
+    await expect(modal).toBeVisible();
+    await expect(button(r, 'Keep open')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(backup).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(button(r, 'Keep open')).toBeFocused();
+    await button(r, 'Discard unsaved changes').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Papers' }).click();
+    await expect(editor).toHaveText('Last saved version.');
+});
+
+test('A stale draft can be closed without overwriting changes saved in another window', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await editor.fill('First version.');
+    await expect(r.locator('.save-status')).toContainText('Saved locally');
+    await editor.evaluate(
+        () =>
+            new Promise<void>((resolve, reject) => {
+                const open = indexedDB.open('paper-reading');
+                open.onerror = () => reject(open.error);
+                open.onsuccess = () => {
+                    const db = open.result;
+                    const tx = db.transaction('papers', 'readwrite');
+                    const store = tx.objectStore('papers');
+                    const latest = store.getAll();
+                    latest.onsuccess = () => {
+                        const paper = latest.result[0];
+                        store.put({ ...paper, version: paper.version + 1, body: 'Newer version.' });
+                    };
+                    tx.oncomplete = () => {
+                        db.close();
+                        resolve();
+                    };
+                    tx.onabort = () => reject(tx.error);
+                };
+            }),
+    );
+    await editor.fill('Unsynced version.');
+    await expect(r.locator('.inline-error')).toContainText('another window');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(r.locator('dialog')).toContainText('Nothing was overwritten');
+    await button(r, 'Discard unsaved changes').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.locator('.paper-reading-button').click();
+    await expect(editor).toHaveText('Newer version.');
+});
+
+test('An unresponsive local save does not trap the reader', async ({ page }) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    await expect(r.locator('.save-status')).toContainText('Saved locally');
+    await editor.evaluate(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+            if (this.name !== 'papers') return put.apply(this, args);
+            const pending = this.get('unresponsive');
+            pending.onsuccess = (event) => event.stopImmediatePropagation();
+            return pending;
+        };
+    });
+    await editor.fill('Pending change.');
+    await button(r, 'Back to Inkdrop').click();
+    await expect(button(r, 'Keep open')).toBeFocused({ timeout: 8000 });
+    await expect(r.locator('dialog')).toContainText('Still saving');
+    await button(r, 'Close anyway').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+});
+
 test('A local write failure never remounts a scrolled editor or destroys the selection', async ({
     page,
 }) => {
@@ -472,14 +867,9 @@ test('A local write failure never remounts a scrolled editor or destroys the sel
             focus: document.activeElement === el,
             offset: getSelection()!.focusOffset,
         }));
-    await editor.evaluate(() => {
-        const put = IDBObjectStore.prototype.put;
-        IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
-            if (this.name === 'papers' && !sessionStorage.getItem('retry'))
-                throw new DOMException('Quota', 'QuotaExceededError');
-            return put.apply(this, args);
-        };
-    });
+    const errors: string[] = [];
+    page.on('pageerror', (err) => errors.push(err.message));
+    await blockLocalWrites(r, true);
     await page.keyboard.insertText('測試儲存');
     await expect(r.locator('.inline-error')).toBeVisible();
     const before = await state();
@@ -497,6 +887,7 @@ test('A local write failure never remounts a scrolled editor or destroys the sel
     const saved = await page.evaluate(() => window.fixture.files[0].text);
     expect(saved).toContain('測試儲存');
     expect(saved).toContain('Line 199');
+    expect(errors).toEqual([]);
 });
 test('Importing remote changes leaves a durable backup and a single undo step', async ({ page }) => {
     const r = await open(page);

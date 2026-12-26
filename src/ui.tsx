@@ -124,6 +124,100 @@ export function Modal({
     );
 }
 
+export function CloseUnsaved({
+    error,
+    saving,
+    save,
+    stay,
+    leave,
+}: {
+    error?: string;
+    saving: boolean;
+    save: () => Promise<boolean>;
+    stay: () => void;
+    leave: () => void;
+}) {
+    const [backup, setBackup] = useState<'idle' | 'exporting' | 'exported' | 'failed'>('idle');
+    const busy = backup === 'exporting';
+    const keep = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (!busy) keep.current?.focus({ preventScroll: true });
+    }, [busy]);
+    const saved = !error && !saving;
+    async function exportBackup() {
+        setBackup('exporting');
+        try {
+            setBackup((await save()) ? 'exported' : 'idle');
+        } catch {
+            setBackup('failed');
+        }
+    }
+    return (
+        <Modal
+            title={saved ? 'Changes saved' : error ? 'Close without saving?' : 'Still saving…'}
+            close={() => {
+                if (!busy) stay();
+            }}
+        >
+            <p>
+                {saved
+                    ? 'Your changes are now saved locally.'
+                    : error ||
+                      'Saving is taking longer than usual. If you close now, you may lose recent changes.'}
+            </p>
+            {!saved && (
+                <p class="muted">
+                    A Markdown backup includes your notes and quotes. It leaves out highlight positions
+                    and the full translation.
+                </p>
+            )}
+            {!saved && (
+                <div class="backup-result">
+                    {backup === 'failed' && (
+                        <span role="alert" class="warning">
+                            Backup failed. Try another location.
+                        </span>
+                    )}
+                    {backup === 'exported' && (
+                        <span role="status">Backup exported. Changes are still unsaved here.</span>
+                    )}
+                </div>
+            )}
+            <div class="actions leave-actions">
+                {!saved && (
+                    <>
+                        <button class="discard" disabled={busy} onClick={leave}>
+                            {error ? 'Discard unsaved changes' : 'Close anyway'}
+                        </button>
+                        <button
+                            class="export-backup"
+                            disabled={busy}
+                            aria-busy={busy}
+                            onClick={() => void exportBackup()}
+                        >
+                            Export backup…
+                        </button>
+                    </>
+                )}
+                <button
+                    ref={keep}
+                    data-default
+                    class={saved ? '' : 'primary'}
+                    disabled={busy}
+                    onClick={stay}
+                >
+                    Keep open
+                </button>
+                {saved && (
+                    <button class="primary" disabled={busy} onClick={leave}>
+                        Close reader
+                    </button>
+                )}
+            </div>
+        </Modal>
+    );
+}
+
 export function Empty({ open, busy }: { open: () => void; busy: boolean }) {
     return (
         <section class="empty">

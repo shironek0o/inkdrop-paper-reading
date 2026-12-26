@@ -83,9 +83,21 @@
                     readFile: () => readReader(),
                     mkdir: async () => {},
                     exists: async () => true,
-                    writeFile: async (name, text) => state.files.push({ name, text }),
+                    writeFile: async (name, text) => {
+                        if (state.exportResult === 'fail') throw new Error('Write failed');
+                        state.files.push({ name, text });
+                    },
                 },
-                dialog: { showSaveDialog: async ({ defaultPath }) => ({ filePath: defaultPath }) },
+                dialog: {
+                    showSaveDialog: async ({ defaultPath }) => {
+                        if (state.exportResult === 'pending')
+                            await new Promise((resolve) => (state.cancelExport = resolve));
+                        return {
+                            filePath: defaultPath,
+                            canceled: ['cancel', 'pending'].includes(state.exportResult),
+                        };
+                    },
+                },
                 clipboard: { writeText: (t) => (state.copy = t) },
                 appDelegate: { openExternal: (url) => (state.url = url) },
                 store: { getState: () => ({ editingNote: state.editing }) },
@@ -132,7 +144,8 @@
                                               result: { status: 'SUCCESS', response: state.reply },
                                           }) + '\n'
                                         : state.reply;
-                                    if (ok) listener(new TextEncoder().encode(reply));
+                                    if (ok || state.partial)
+                                        listener(new TextEncoder().encode(ok ? reply : state.partial));
                                     result({ exitCode: ok ? 0 : 1 });
                                 }, 40);
                             },

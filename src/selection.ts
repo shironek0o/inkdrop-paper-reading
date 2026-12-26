@@ -1,6 +1,8 @@
 import { clamp, type Box, type Fragment, type SelectionData } from './model.ts';
 
-export type SelectionAt = SelectionData & { bounds: DOMRect; markId?: string };
+type Column = { side: 'left' | 'right'; middle: number };
+export type SelectionAt = SelectionData & { bounds: DOMRect; markId?: string; column?: Column };
+
 export function normalizeText(raw: string) {
     return raw
         .replace(/[\uFB00-\uFB06]/g, (letter) => letter.normalize('NFKC'))
@@ -60,6 +62,56 @@ function pageOf(node: Node) {
     return el?.closest<HTMLElement>('.textLayer')?.closest<HTMLElement>('.page');
 }
 
+// Some PDF producers write one row across both columns before moving down.
+// Trust a gutter only when the drag starts and ends on the same side and
+// there are several lines of prose on both sides near the selection.
+export function columnAt(layer: Element, first: DOMRect, last: DOMRect): Column | undefined {
+    if (!first.height || !last.height) return;
+    const sheet = layer.getBoundingClientRect();
+    const middle = sheet.left + sheet.width / 2;
+    const gap = sheet.width * 0.008;
+    const side = (r: DOMRect) =>
+        r.right < middle - gap ? 'left' : r.left > middle + gap ? 'right' : null;
+    const selected = side(first);
+    if (!selected || selected !== side(last)) return;
+    const top = Math.min(first.top, last.top);
+    const bottom = Math.max(first.bottom, last.bottom);
+    const padding = Math.max(first.height, last.height) * 3;
+    // A font change can split a line into many short PDF text spans.
+    const rows = { left: new Map<number, number>(), right: new Map<number, number>() };
+    for (const span of layer.querySelectorAll('span[role="presentation"]')) {
+        if (!span.textContent?.trim()) continue;
+        const r = span.getBoundingClientRect();
+        if (r.bottom < top - padding || r.top > bottom + padding) continue;
+        const col = side(r);
+        if (!col && r.bottom > top && r.top < bottom) return;
+        if (col) {
+            const line = Math.round((r.top - top) / first.height);
+            rows[col].set(line, (rows[col].get(line) ?? 0) + r.width);
+        }
+    }
+    for (const widths of Object.values(rows)) {
+        if ([...widths.values()].filter((w) => w >= sheet.width * 0.18).length < 2) return;
+    }
+    return { side: selected, middle };
+}
+
+function inColumn(r: DOMRect, column: Column) {
+    return column.side === 'left' ? r.right <= column.middle : r.left >= column.middle;
+}
+
+export function contextText(layer: HTMLElement, selection: SelectionAt) {
+    const { column } = selection;
+    if (!column) return normalizeText(layer.innerText);
+    const spans = [...layer.querySelectorAll('span[role="presentation"]')];
+    return normalizeText(
+        spans
+            .filter((span) => inColumn(span.getBoundingClientRect(), column))
+            .map((span) => span.textContent)
+            .join('\n'),
+    );
+}
+
 // Read text nodes individually. A browser range spanning columns also reports
 // the rectangles of their wrappers, which would paint entire blocks yellow.
 export function readSelection(container: HTMLElement): SelectionAt | undefined {
@@ -69,6 +121,7 @@ export function readSelection(container: HTMLElement): SelectionAt | undefined {
     const start = pageOf(range.startContainer),
         end = pageOf(range.endContainer);
     if (!start || !end || !container.contains(start) || !container.contains(end)) return;
+    let column: Column | undefined;
     const fragments: Fragment[] = [];
     const texts: string[] = [];
     let bounds: DOMRect | undefined;
@@ -77,6 +130,7 @@ export function readSelection(container: HTMLElement): SelectionAt | undefined {
         const layer = page?.querySelector('.textLayer');
         if (!page || !layer) continue;
         const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+        const runs: { rect: DOMRect; text: string; span: Element }[] = [];
         const rects: DOMRect[] = [];
         const part = document.createRange();
         let node: Node | null,
@@ -91,11 +145,27 @@ export function readSelection(container: HTMLElement): SelectionAt | undefined {
             part.setEnd(node, to);
             const rect = part.getBoundingClientRect();
             if (rect.width < 0.1 || rect.height < 1) continue;
+            runs.push({ rect, text: node.textContent.slice(from, to), span: node.parentElement! });
+        }
+        // Chromium may put the range end on a spacer after the last word.
+        // Use the first and last visible text runs, even for a backwards drag.
+        if (start === end) {
+            const first = runs.find((run) => run.text.trim());
+            const last = runs.findLast((run) => run.text.trim());
+            if (first && last)
+                column = columnAt(
+                    layer,
+                    first.span.getBoundingClientRect(),
+                    last.span.getBoundingClientRect(),
+                );
+        }
+        for (const { rect, text: value } of runs) {
+            if (column && !inColumn(rect, column)) continue;
             if (prev) {
                 if (Math.abs(prev.y - rect.y) > Math.max(rect.height, prev.height) * 0.62) text += '\n';
                 else if (rect.x - prev.right > rect.height * 0.13 && !text.endsWith(' ')) text += ' ';
             }
-            text += node.textContent.slice(from, to);
+            text += value;
             rects.push(rect);
             prev = rect;
         }
@@ -116,5 +186,5 @@ export function readSelection(container: HTMLElement): SelectionAt | undefined {
     }
     const text = normalizeText(texts.join('\n'));
     if (!bounds || !text) return;
-    return { text, fragments, bounds };
+    return { text, fragments, bounds, column };
 }

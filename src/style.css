@@ -1139,6 +1139,40 @@ footer button:disabled {
 .modal.wide {
     width: 760px;
 }
+.modal:has(.leave-actions) {
+    width: 530px;
+}
+/* A second click on Export must never land on Discard after a status change. */
+.backup-result {
+    min-height: 1lh;
+    margin-top: 10px;
+}
+.leave-actions [data-default]:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+.leave-actions .discard {
+    margin-right: auto;
+    color: var(--danger);
+}
+.leave-actions .discard:hover:not(:disabled) {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+@media (max-width: 540px) {
+    .backup-result {
+        min-height: 2lh;
+    }
+    .actions.leave-actions:has(.discard) {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        justify-items: end;
+        row-gap: 16px;
+    }
+    .leave-actions .discard {
+        grid-area: 2 / 1 / 3 / -1;
+    }
+}
 .modal::backdrop {
     background: #02121e52;
 }
@@ -1230,6 +1264,7 @@ textarea {
     border-radius: 6px;
     padding: 12px 14px;
 }
+.export-backup,
 .load-version {
     box-shadow: inset 0 0 0 1px var(--line);
 }

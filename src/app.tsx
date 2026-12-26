@@ -52,11 +52,12 @@ import {
     type Zoom,
 } from './model.ts';
 import { Draft, forget, library, pdfFile, savePaper } from './storage.ts';
-import { Reader, getTitle, loadPdf, release, type Matches } from './pdf.ts';
+import { Reader, getTitle, loadPdf, release, terminateWorker, type Matches } from './pdf.ts';
 import { readSelection, relative, type SelectionAt } from './selection.ts';
 import { createEditor, insert } from './editor.ts';
 import { Assistant, Float, preferredService } from './assistant.tsx';
 import {
+    CloseUnsaved,
     Dots,
     Empty,
     FindBar,
@@ -74,7 +75,7 @@ import { services, type Service } from './ai.ts';
 import './style.css';
 
 type Menu = 'library' | 'zoom' | 'more' | 'find' | 'pen' | null;
-type Dialog = 'whole' | 'help' | 'send' | 'remove' | null;
+type Dialog = 'whole' | 'help' | 'send' | 'remove' | 'unsaved' | null;
 type Mode = 'read' | 'pen' | 'area';
 
 function App({ host }: { host: Host }) {
@@ -120,8 +121,10 @@ function App({ host }: { host: Host }) {
     const region = useRef<{ page: HTMLElement; x: number; y: number; preview: HTMLDivElement } | null>(
         null,
     );
+    const textDrag = useRef<{ id: number; range?: Range } | null>(null);
     const moving = useRef(false);
     const closing = useRef(false);
+    const closeTarget = useRef<string | undefined>(undefined);
 
     useLayoutEffect(() => {
         host.setMode(paper ? (expanded ? 'expanded' : 'reader') : 'welcome');
@@ -163,22 +166,36 @@ function App({ host }: { host: Host }) {
     async function checkpoint() {
         const current = draft.current;
         if (!current) return true;
-        current.edit({ position: viewer.current!.where() }, false);
+        if (!busy) current.edit({ position: viewer.current!.where() }, false);
         return current.flush();
     }
     async function close(noteId?: string) {
-        if (dialog || closing.current || (busy && paper)) return;
+        if (dialog || closing.current) return;
         closing.current = true;
         stopWhole();
-        if (!(await checkpoint())) {
+        closeTarget.current = noteId;
+        // A blocked IndexedDB transaction must not trap the user in the modal.
+        let timer = 0;
+        const timeout = new Promise<false>((resolve) => {
+            timer = window.setTimeout(() => resolve(false), 4000);
+        });
+        const saved = await Promise.race([checkpoint(), timeout]);
+        clearTimeout(timer);
+        if (!saved) {
             closing.current = false;
+            setDialog('unsaved');
             return;
         }
+        finishClose();
+    }
+    function finishClose() {
+        closing.current = true;
         try {
             viewer.current?.destroy();
-            if (pdf.current) await release(pdf.current);
+            // The entire frame is going away. A stalled PDF worker must not block the exit.
+            if (pdf.current) terminateWorker(pdf.current);
         } finally {
-            host.close(noteId);
+            host.close(closeTarget.current);
         }
     }
     function pick() {
@@ -262,8 +279,6 @@ function App({ host }: { host: Host }) {
             scroll: () => {
                 const current = draft.current;
                 if (current) current.edit({ position: reader.where() }, false);
-                setSelected(null);
-                setTranslating(null);
             },
         }));
         void library()
@@ -296,7 +311,36 @@ function App({ host }: { host: Host }) {
 
     useLayoutEffect(() => {
         viewer.current?.showSelection(selected);
-    }, [selected]);
+    }, [selected?.fragments]);
+
+    // Keep a translation on its passage without restarting the request on scroll.
+    useLayoutEffect(() => {
+        if (!selected) return;
+        const view = scroller.current!;
+        const { scrollLeft, scrollTop } = view;
+        const { bounds: origin, column } = selected;
+        const follow = () => {
+            if (!translating) return closeSelection();
+            const dx = scrollLeft - view.scrollLeft;
+            const dy = scrollTop - view.scrollTop;
+            const bounds = new DOMRect(origin.x + dx, origin.y + dy, origin.width, origin.height);
+            const clip = view.getBoundingClientRect();
+            if (
+                bounds.bottom <= clip.top ||
+                bounds.top >= clip.bottom ||
+                bounds.right <= clip.left ||
+                bounds.left >= clip.right
+            )
+                return closeSelection();
+            setSelected({
+                ...selected,
+                bounds,
+                column: column && { ...column, middle: column.middle + dx },
+            });
+        };
+        view.addEventListener('scroll', follow);
+        return () => view.removeEventListener('scroll', follow);
+    }, [selected?.fragments, translating]);
 
     useLayoutEffect(() => {
         if (!paper || !note.current) return;
@@ -434,9 +478,19 @@ function App({ host }: { host: Host }) {
     }
     function pointerDown(e: PointerEvent) {
         if (e.button !== 0 || !paper || busy) return;
+        const view = scroller.current!;
+        if (e.target === view) {
+            const rect = view.getBoundingClientRect();
+            const x = e.clientX - rect.left - view.clientLeft;
+            const y = e.clientY - rect.top - view.clientTop;
+            if (x < 0 || x >= view.clientWidth || y < 0 || y >= view.clientHeight) return;
+        }
         setMenu((prev) => (prev === 'find' ? prev : null));
         closeSelection();
-        if (mode !== 'area') return;
+        if (mode !== 'area') {
+            textDrag.current = { id: e.pointerId };
+            return;
+        }
         const el = (e.target as Element).closest<HTMLElement>('.page');
         if (!el) return;
         e.preventDefault();
@@ -445,6 +499,20 @@ function App({ host }: { host: Host }) {
         preview.className = 'area-preview';
         el.append(preview);
         region.current = { x: e.clientX, y: e.clientY, page: el, preview };
+    }
+    function pointerOut(e: PointerEvent) {
+        const drag = textDrag.current;
+        if (!drag || drag.id !== e.pointerId) return;
+        const layer = (e.target as Element).closest('.textLayer');
+        if (!layer || (e.relatedTarget instanceof Node && layer.contains(e.relatedTarget))) return;
+        // Chromium can extend a PDF range into the notes as the drag leaves the page.
+        const sel = getSelection();
+        if (sel?.rangeCount && !sel.isCollapsed) drag.range = sel.getRangeAt(0).cloneRange();
+    }
+    function pointerCancel() {
+        textDrag.current = null;
+        region.current?.preview.remove();
+        region.current = null;
     }
     function pointerMove(e: PointerEvent) {
         const area = region.current;
@@ -460,6 +528,9 @@ function App({ host }: { host: Host }) {
         });
     }
     function pointerUp(e: PointerEvent) {
+        const drag = textDrag.current;
+        if (!region.current && drag?.id !== e.pointerId) return;
+        textDrag.current = null;
         if (!paper || busy || e.button !== 0) return;
         const { clientX: x, clientY: y } = e;
         const area = region.current;
@@ -476,6 +547,13 @@ function App({ host }: { host: Host }) {
                 bounds,
             });
             return;
+        }
+        if (!(e.target as Element).closest('.textLayer')) {
+            if (drag?.range) {
+                const sel = getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(drag.range);
+            } else if (!scroller.current?.contains(e.target as Node)) return closeSelection();
         }
         setTimeout(() => {
             const sel = readSelection(scroller.current!);
@@ -641,7 +719,15 @@ function App({ host }: { host: Host }) {
         field.blur();
     }
     function keydown(e: KeyboardEvent) {
-        if (e.isComposing || e.keyCode === 229 || dialog) return;
+        if (e.isComposing || e.keyCode === 229) return;
+        if (dialog) {
+            // Repeated native Escape presses can force a busy dialog closed despite onCancel.
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                document.querySelector<HTMLDialogElement>('dialog[open]')?.requestClose();
+            }
+            return;
+        }
         const key = e.key.toLowerCase(),
             ctrl = e.ctrlKey || e.metaKey;
         const editing = (e.target as Element)?.closest(
@@ -714,12 +800,22 @@ function App({ host }: { host: Host }) {
     useLayoutEffect(() => {
         window.closeReader = () => close();
         document.addEventListener('keydown', keydown);
+        function copy(e: ClipboardEvent) {
+            const anchor = getSelection()?.anchorNode;
+            if (selected?.text && anchor && scroller.current?.contains(anchor) && e.clipboardData) {
+                e.clipboardData.setData('text/plain', selected.text);
+                e.preventDefault();
+            }
+        }
+        document.addEventListener('copy', copy);
         function outside(e: PointerEvent) {
             const target = e.target as Element;
             if (!target.closest('.popover,.menu-host')) showMenu();
             if (!target.closest('.float,.pdf-area')) closeSelection();
         }
         document.addEventListener('pointerdown', outside, true);
+        document.addEventListener('pointerup', pointerUp, true);
+        document.addEventListener('pointercancel', pointerCancel, true);
         function wheel(e: WheelEvent) {
             if (e.ctrlKey || e.metaKey) {
                 e.preventDefault();
@@ -730,7 +826,10 @@ function App({ host }: { host: Host }) {
         container.addEventListener('wheel', wheel, { passive: false });
         return () => {
             document.removeEventListener('keydown', keydown);
+            document.removeEventListener('copy', copy);
             document.removeEventListener('pointerdown', outside, true);
+            document.removeEventListener('pointerup', pointerUp, true);
+            document.removeEventListener('pointercancel', pointerCancel, true);
             container.removeEventListener('wheel', wheel);
         };
     });
@@ -758,7 +857,7 @@ function App({ host }: { host: Host }) {
         >
             <span>{failed}</span>
             <button onClick={() => void draft.current!.flush()}>Retry</button>
-            <button onClick={() => void exportNote()}>Export notes</button>
+            <button onClick={() => void exportNote()}>Export backup…</button>
         </section>
     );
     return (
@@ -1105,12 +1204,8 @@ function App({ host }: { host: Host }) {
                         ref={scroller}
                         aria-label="Original PDF"
                         onPointerDown={(e) => pointerDown(e as PointerEvent)}
-                        onPointerUp={(e) => pointerUp(e as PointerEvent)}
+                        onPointerOut={(e) => pointerOut(e as PointerEvent)}
                         onPointerMove={(e) => pointerMove(e as PointerEvent)}
-                        onPointerCancel={() => {
-                            region.current?.preview.remove();
-                            region.current = null;
-                        }}
                     >
                         <div class="pdfViewer" />
                     </div>
@@ -1267,10 +1362,13 @@ function App({ host }: { host: Host }) {
                         selected={selected}
                         add={cite}
                         tell={message}
-                        close={closeSelection}
+                        close={() => {
+                            setTranslating(null);
+                            scroller.current?.focus({ preventScroll: true });
+                        }}
                     />
                 ) : (
-                    <Float area={selected.bounds}>
+                    <Float selection={selected}>
                         <Dots
                             choose={apply}
                             active={paper.marks.find((m) => m.id === selected.markId)?.color}
@@ -1338,6 +1436,15 @@ function App({ host }: { host: Host }) {
                 </div>
             )}
             {!paper?.panel && saveError}
+            {dialog === 'unsaved' && paper && (
+                <CloseUnsaved
+                    error={failed}
+                    saving={!!saving}
+                    save={() => host.save(paper.title + ' - Backup', exportMarkdown(paper))}
+                    stay={() => setDialog(null)}
+                    leave={finishClose}
+                />
+            )}
             {dialog === 'whole' && paper && (
                 <ConfirmWhole
                     paper={paper}

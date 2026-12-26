@@ -14,16 +14,20 @@ import {
 } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { ReaderError, clamp, type Mark, type Paper, type Location, type Zoom } from './model.ts';
-import { styleBox, type SelectionAt } from './selection.ts';
+import { columnAt, styleBox, type SelectionAt } from './selection.ts';
 
 const workerUrl = URL.createObjectURL(new Blob([PDF_WORKER], { type: 'text/javascript' }));
 const workers = new WeakMap<PDFDocumentProxy, Worker>();
+export function terminateWorker(pdf: PDFDocumentProxy) {
+    workers.get(pdf)?.terminate();
+    workers.delete(pdf);
+}
+
 export async function release(pdf: PDFDocumentProxy) {
     try {
         await pdf.loadingTask.destroy();
     } finally {
-        workers.get(pdf)?.terminate();
-        workers.delete(pdf);
+        terminateWorker(pdf);
     }
 }
 
@@ -320,18 +324,21 @@ export class Reader {
             const box = mark.fragments
                 .find((f) => f.page === n)
                 ?.boxes.find((b) => nx >= b.x && nx <= b.x + b.w && ny >= b.y && ny <= b.y + b.h);
-            if (box)
-                return {
-                    text: mark.text,
-                    fragments: mark.fragments,
-                    markId: mark.id,
-                    bounds: new DOMRect(
-                        bounds.left + box.x * bounds.width,
-                        bounds.top + box.y * bounds.height,
-                        box.w * bounds.width,
-                        box.h * bounds.height,
-                    ),
-                };
+            if (!box) continue;
+            const rect = new DOMRect(
+                bounds.left + box.x * bounds.width,
+                bounds.top + box.y * bounds.height,
+                box.w * bounds.width,
+                box.h * bounds.height,
+            );
+            const layer = page.querySelector('.textLayer');
+            return {
+                text: mark.text,
+                fragments: mark.fragments,
+                markId: mark.id,
+                bounds: rect,
+                column: mark.text && layer ? columnAt(layer, rect, rect) : undefined,
+            };
         }
     }
 }

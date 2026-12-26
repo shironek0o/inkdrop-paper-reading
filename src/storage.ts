@@ -23,20 +23,24 @@ export async function pdfFile(id: string) {
 
 export async function savePaper(paper: Paper, file?: Blob) {
     const tx = (await db).transaction(['papers', 'files'], 'readwrite');
-    const papers = tx.objectStore('papers');
-    const previous = await papers.get(paper.id);
-    if ((previous?.version ?? 0) !== paper.version) {
-        throw new ReaderError(
-            'This paper changed in another window. Export your notes here, then reopen it.',
-        );
+    try {
+        const papers = tx.objectStore('papers');
+        const previous = await papers.get(paper.id);
+        if ((previous?.version ?? 0) !== paper.version) {
+            throw new ReaderError(
+                'This paper changed in another window. Your latest changes were not saved. Nothing was overwritten.',
+            );
+        }
+        if (file) {
+            await tx.objectStore('files').put(file, paper.id);
+        }
+        const version = paper.version + 1;
+        await papers.put({ ...paper, version });
+        return version;
+    } finally {
+        // An aborted transaction rejects both the pending request and tx.done.
+        await tx.done;
     }
-    if (file) {
-        await tx.objectStore('files').put(file, paper.id);
-    }
-    const version = paper.version + 1;
-    await papers.put({ ...paper, version });
-    await tx.done;
-    return version;
 }
 
 export async function forget({ id, version }: Paper) {

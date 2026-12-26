@@ -20,7 +20,13 @@ Fully quit Inkdrop and reopen it. The installer puts the built plugin in `~/.con
 
 ## Open a paper
 
-Click **Papers** in the sidebar or the folded document icon next to **…** in the note toolbar. You can also use **Plugins → Paper Reading**. Click **Choose PDF** or drop a PDF into the window.
+Click **Papers** below **Templates** in the sidebar or the folded document icon just left of **…** in the note toolbar. You can also use **Plugins → Paper Reading**.
+
+![The Papers sidebar item and the toolbar document icon in Inkdrop with Solarized Dark](docs/controls.png)
+
+If only the shortcut works after an update, save your work and choose **Quit** in Inkdrop, then reopen it. Closing the window can leave the previous plugin version running in the background.
+
+Click **Choose PDF** or drop a PDF into the window.
 
 ![The small Open a paper dialog over a sample workspace](docs/welcome.png)
 
@@ -39,12 +45,16 @@ For a chart, equation or scanned page, choose **More → Mark a figure or equati
 
 ## Translate only what you select
 
-![A short Traditional Chinese translation below the selected English paragraph](docs/translation.png)
+![A Traditional Chinese translation next to the selected English paragraph](docs/translation.png)
 
 1. Select a word, sentence or paragraph and click **Translate**. The first time, confirm the service. The default is Gemini through the local `agy` command.
 2. Click the arrow beside **Translate** to choose another service before sending anything. The reader remembers the last service that succeeded. It never switches automatically on failure.
 3. Choose **Explain** or ask a question if you need help with the passage. **Include context** shows the surrounding text before you send it. It starts unchecked for each request and is available when the passage can be located unambiguously.
 4. Click **Add to notes** to keep the quote and the labeled AI response. Check technical terms, formulas and numbers against the PDF.
+
+On a two-column page, start and end your selection in the same column. When the reader detects a clear gap between columns, it keeps the highlight, copied text, translation and quote in that column. For unusual layouts, check the highlighted text before sending it.
+
+The translation follows the passage as you scroll. Click **×** on the translation to keep the text selected for a highlight or a note. Press **Esc** to clear the selection.
 
 With no selection, the translation shortcut does nothing. The default request contains the instructions and up to 3,500 characters of selected text. Questions and additional context are sent only when you choose them.
 
@@ -74,6 +84,12 @@ The reader saves a **local draft** automatically. To create an Inkdrop note, cli
 To use an existing note, open it in Inkdrop before opening the reader. Choose **Link current note…**, preview the contents and load or merge them into the local draft. A merge puts the existing text first. Click **Review changes** when you want to update the linked note.
 
 If both copies changed, [compare them side by side](docs/compare.png). You can save a new note or load the Inkdrop version. Loading it backs up your previous draft. Use **More → Export draft backup** to retrieve the latest backup, or undo the import in the editor. The plugin blocks overwrites of public, trashed or conflicting notes and checks for unsaved edits.
+
+### If a draft cannot be saved
+
+Try **Retry** after freeing up space. If a save fails or stops responding when you close the reader, choose **Keep open** to continue editing or **Export backup…** to save the current notes and quotes as Markdown. The backup omits the highlight coordinates and full translation.
+
+**Discard unsaved changes** closes the reader and leaves the last saved version intact. If the save is still pending, **Close anyway** may lose recent edits. A successful backup does not update the Inkdrop note.
 
 ### Local files and sync
 
