@@ -208,9 +208,39 @@ export class Reader {
         this.container.scrollLeft = rect.width * loc.left;
         this.viewer.update();
     }
-    setZoom(zoom: Zoom) {
+    setZoom(zoom: Zoom, pointer?: WheelEvent) {
+        const page = (pointer?.target as Element | null)?.closest('.page');
+        const before = page?.getBoundingClientRect();
         this.zoom = zoom;
         this.applyZoom(this.where(), true);
+        // Keep the passage under the mouse in place when zooming with the wheel.
+        if (pointer && page && before) {
+            const after = page.getBoundingClientRect();
+            const { clientX: x, clientY: y } = pointer;
+            this.container.scrollBy(
+                after.left - x + (x - before.left) * (after.width / before.width),
+                after.top - y + (y - before.top) * (after.height / before.height),
+            );
+        }
+    }
+    textZoom() {
+        const page = this.page(this.viewer.currentPageNumber);
+        if (!page) return;
+        const rect = page.getBoundingClientRect();
+        let left = rect.right,
+            right = rect.left;
+        for (const span of page.querySelectorAll('.textLayer span')) {
+            if (!span.textContent?.trim()) continue;
+            const box = span.getBoundingClientRect();
+            if (!box.width || !box.height || box.height > 3 * box.width) continue;
+            left = Math.min(left, box.left);
+            right = Math.max(right, box.right);
+        }
+        if (right <= left) return;
+        return {
+            textWidth: (right - left) / this.viewer.currentScale,
+            center: ((left + right) / 2 - rect.left) / rect.width,
+        };
     }
     setPanelOpen(open: boolean) {
         if (!this.ready || this.panelOpen === open) return;
@@ -218,19 +248,24 @@ export class Reader {
         this.applyZoom(this.where());
     }
     private applyZoom(at: Location, manual = false) {
-        const width = this.container.clientWidth - 32;
+        const width = this.container.clientWidth - (this.container.closest('.docked') ? 16 : 32);
         const zoom = this.zoom;
         // Fit beside or above the notes without changing the user's preferred zoom.
         this.viewportWidth = this.container.offsetWidth;
-        const target =
-            typeof zoom === 'number'
-                ? this.panelOpen && !manual
-                    ? Math.min(zoom, width / this.naturalWidth)
-                    : zoom
-                : (zoom === 'width' ? width : Math.min(width, 984)) / this.naturalWidth;
+        let target: number;
+        if (typeof zoom === 'number')
+            target = this.panelOpen && !manual ? Math.min(zoom, width / this.naturalWidth) : zoom;
+        else if (typeof zoom === 'object') target = (this.container.clientWidth - 16) / zoom.textWidth;
+        else target = (zoom === 'width' ? width : Math.min(width, 984)) / this.naturalWidth;
         this.viewer.currentScale = clamp(target, 0.28, 4);
-        this.restore(at);
+        const rect = this.page(at.page)?.getBoundingClientRect();
+        this.restore(typeof zoom === 'object' && rect ? { ...at, left: this.textOffset(rect) } : at);
         this.events.scale(this.viewer.currentScale);
+    }
+    private textOffset(rect: DOMRect) {
+        return typeof this.zoom === 'object'
+            ? this.zoom.center - this.container.clientWidth / (2 * rect.width)
+            : 0;
     }
     go(n: number, mark?: Mark, y?: number) {
         const page = clamp(n, 1, this.viewer.pagesCount);
@@ -241,7 +276,7 @@ export class Reader {
         this.restore({
             page,
             top: (box?.y ?? y ?? 0) - margin / rect.height,
-            left: box ? Math.max(0, box.x - 0.06) : 0,
+            left: box ? Math.max(0, box.x - 0.06) : this.textOffset(rect),
         });
         if (y !== undefined) {
             const line = document.createElement('div');

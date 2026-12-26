@@ -13,7 +13,8 @@ const base = {
 await build({
     ...base,
     entryPoints: ['src/index.ts'],
-    external: ['react'],
+    // Use Inkdrop's copy of the CodeMirror history annotation for native edits.
+    external: ['react', '@codemirror/commands'],
     format: 'cjs',
     outfile: 'lib/index.js',
 });

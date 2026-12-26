@@ -266,6 +266,7 @@ export function LibraryMenu({
     );
     return (
         <div class="popover library">
+            {active && innerWidth < 460 && <strong class="current-title">{active.title}</strong>}
             <MenuItem icon={FilePlus2} label="Open PDF" shortcut="Ctrl O" action={open} />
             <hr />
             <label class="filter">
@@ -418,6 +419,7 @@ export function Shortcuts({ close }: { close: () => void }) {
                     ['Mark an area', 'R'],
                     ['Focus mode', 'F'],
                     ['Zoom in or out', 'Ctrl + / −'],
+                    ['Pan the PDF', 'Middle drag'],
                     ['Auto fit', 'Ctrl 0'],
                     ['Undo highlight', 'Ctrl Z'],
                     ['Previous position', 'Alt ←'],

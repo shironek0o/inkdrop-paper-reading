@@ -41,7 +41,7 @@ export function Float({
                 x = column.side === 'left' ? column.middle + 24 : column.middle - w - 24;
                 if (card) el.style.maxHeight = Math.min(480, bottom - top) + 'px';
                 y = area.top;
-            } else if (below < desired && above >= desired) {
+            } else if (above >= desired && (!card || below < desired)) {
                 if (card) el.style.maxHeight = Math.min(480, above) + 'px';
                 y = area.top - el.offsetHeight - 10;
             } else if (below >= desired) {

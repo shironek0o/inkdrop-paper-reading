@@ -12,5 +12,10 @@ export function setupDialog(dialog: HTMLDialogElement, dismiss: () => void): Hos
     });
     return (mode) => {
         dialog.dataset.mode = mode;
+        if (dialog.dataset.side && (mode === 'expanded') !== dialog.matches(':modal')) {
+            dialog.close();
+            if (mode === 'expanded') dialog.showModal();
+            else dialog.show();
+        }
     };
 }

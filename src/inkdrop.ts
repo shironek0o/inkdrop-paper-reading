@@ -1,3 +1,5 @@
+import { insert } from './insert.ts';
+import { undo } from '@codemirror/commands';
 import type { Environment } from '@inkdropapp/types';
 import type { Destination, Host } from './model.ts';
 
@@ -141,6 +143,67 @@ export function inkdrop(
             if (canceled || !filePath) return false;
             await env.fs.writeFile(filePath, text, 'utf8');
             return true;
+        },
+    };
+}
+
+// Write through the native editor so a quote respects unsaved text and Undo.
+export function noteEditor(env: Environment) {
+    function current() {
+        const note = env.store.getState().editingNote;
+        if (!note?._id) return;
+        const view = env.getActiveEditor();
+        const editable = !!(
+            note.bookId?.startsWith('book:') &&
+            note.share !== 'public' &&
+            !note._conflicts?.length &&
+            view &&
+            !view.state.readOnly &&
+            !view.composing &&
+            view.contentDOM.isContentEditable &&
+            view.contentDOM.getClientRects().length &&
+            view.state.doc.toString() === note.body
+        );
+        return { id: note._id, title: note.title || 'Untitled', editable };
+    }
+    return {
+        current,
+        insert(id: string, text: string) {
+            const target = current();
+            const view = env.getActiveEditor();
+            if (!view || target?.id !== id || !target.editable) {
+                throw new Error('The note changed or is not editable. Select the destination again.');
+            }
+            insert(view, text, 'background');
+            const after = view.state.doc;
+            const unchanged = () => {
+                const note = current();
+                return (
+                    note?.id === id &&
+                    note.editable &&
+                    env.getActiveEditor() === view &&
+                    view.state.doc === after
+                );
+            };
+            return {
+                title: target.title,
+                undo: () => unchanged() && undo(view),
+                show() {
+                    if (!unchanged())
+                        return env.commands.dispatch(document.body, 'core:open-note', {
+                            noteId: id,
+                            selectInNoteListBar: true,
+                        });
+                    view.dispatch({ selection: { anchor: after.length }, scrollIntoView: true });
+                    view.focus();
+                },
+            };
+        },
+        open(noteId: string) {
+            env.commands.dispatch(document.body, 'core:open-note', {
+                noteId,
+                selectInNoteListBar: true,
+            });
         },
     };
 }

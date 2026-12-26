@@ -5,6 +5,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { EditorView } from '@codemirror/view';
 import {
     ArrowLeft,
+    ArrowLeftRight,
     Check,
     ChevronDown,
     ChevronLeft,
@@ -13,7 +14,9 @@ import {
     Download,
     Ellipsis,
     FilePlus2,
+    FileText,
     Focus,
+    Hand,
     Highlighter,
     Keyboard,
     Languages,
@@ -43,6 +46,8 @@ import {
     quote,
     uncited,
     type Color,
+    type CurrentNote,
+    type InsertedQuote,
     type Host,
     type Jump,
     type Location,
@@ -53,7 +58,8 @@ import {
 import { Draft, forget, library, pdfFile, savePaper } from './storage.ts';
 import { Reader, getTitle, loadPdf, release, terminateWorker, type Matches } from './pdf.ts';
 import { readSelection, relative, type SelectionAt } from './selection.ts';
-import { createEditor, insert } from './editor.ts';
+import { createEditor } from './editor.ts';
+import { insert } from './insert.ts';
 import { Assistant, Float, preferredService } from './assistant.tsx';
 import {
     CloseUnsaved,
@@ -76,7 +82,8 @@ import './style.css';
 
 type Menu = 'library' | 'zoom' | 'more' | 'find' | 'pen' | null;
 type Dialog = 'settings' | 'whole' | 'help' | 'send' | 'remove' | 'unsaved' | null;
-type Mode = 'read' | 'pen' | 'area';
+type Mode = 'read' | 'pen' | 'area' | 'pan';
+type ToastAction = 'undo' | 'open' | InsertedQuote;
 
 function App({ host }: { host: Host }) {
     const scroller = useRef<HTMLDivElement>(null);
@@ -120,7 +127,10 @@ function App({ host }: { host: Host }) {
     const [, refresh] = useState(0);
     const redraw = () => refresh((v) => v + 1);
     const paper = draft.current?.paper;
-    const [showUndo, setShowUndo] = useState(false);
+    const [toastAction, setToastAction] = useState<ToastAction>();
+    const [target, setTarget] = useState<CurrentNote | null>();
+    const choosingNote = target !== undefined;
+    const docked = !!host.dock && !expanded;
     const [dark, setDark] = useState(localStorage.getItem('paper-reading.theme') || 'host');
     const isDark = dark === 'host' ? host.dark : dark === 'dark';
     const [viewportWidth, setViewportWidth] = useState(innerWidth);
@@ -128,6 +138,7 @@ function App({ host }: { host: Host }) {
         null,
     );
     const textDrag = useRef<{ id: number; range?: Range } | null>(null);
+    const pan = useRef<{ id: number; x: number; y: number } | null>(null);
     const moving = useRef(false);
     const closing = useRef(false);
     const closeTarget = useRef<string | undefined>(undefined);
@@ -136,15 +147,22 @@ function App({ host }: { host: Host }) {
         host.setMode(paper ? (expanded ? 'expanded' : 'reader') : 'welcome');
     }, [paper, expanded]);
 
-    function message(text: string, undo = false) {
+    function message(text: string, action?: ToastAction) {
         setToast(text);
-        setShowUndo(undo);
+        setToastAction(action);
         clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => setToast(''), undo ? 3800 : 2300);
+        timer.current = window.setTimeout(
+            () => {
+                setToast('');
+                setToastAction(undefined);
+            },
+            action ? 5000 : 2300,
+        );
     }
     function closeSelection() {
         setSelected(null);
         setTranslating(null);
+        setTarget(undefined);
         const node = getSelection()?.anchorNode;
         if (node && scroller.current?.contains(node)) getSelection()?.removeAllRanges();
     }
@@ -156,6 +174,13 @@ function App({ host }: { host: Host }) {
         draft.current?.edit({ panel: which });
         if (which === 'notes') requestAnimationFrame(() => editor.current?.focus());
         else scroller.current?.focus({ preventScroll: true });
+    }
+    function openInInkdrop(id: string) {
+        if (!host.dock) return void close(id);
+        setToast('');
+        setExpanded(false);
+        panel(null);
+        host.dock.open(id);
     }
     function showFocus() {
         setFocus((s) => !s);
@@ -238,6 +263,8 @@ function App({ host }: { host: Host }) {
             const snapshot = file ? new Blob([bytes], { type: 'application/pdf' }) : undefined;
             next = await loadPdf(new Uint8Array(bytes));
             const data = saved ?? newPaper(id, file!.name, await getTitle(next), next.numPages);
+            // The native editor is already beside the PDF. Only open a second editor on request.
+            if (docked && data.panel === 'notes') data.panel = null;
             data.opened = Date.now();
             data.version = await savePaper(data, snapshot);
             const old = pdf.current;
@@ -313,9 +340,20 @@ function App({ host }: { host: Host }) {
             setViewportWidth(innerWidth);
             closeSelection();
         }
+        function currentNote() {
+            if (!host.dock) return;
+            host.fromNote = host.dock.current()?.id;
+            redraw();
+        }
+        // Close the picker before a different Inkdrop note can become its destination.
+        const dismissTarget = () => setTarget(undefined);
+        window.addEventListener('blur', dismissTarget);
+        window.addEventListener('focus', currentNote);
         window.addEventListener('resize', resize);
         return () => {
             reader.destroy();
+            window.removeEventListener('focus', currentNote);
+            window.removeEventListener('blur', dismissTarget);
             window.removeEventListener('resize', resize);
         };
     }, []);
@@ -405,6 +443,25 @@ function App({ host }: { host: Host }) {
             }
             if (remote && remote.book !== 'trash') {
                 setLinkedBook(remote.book);
+                // Follow edits in the other pane only while this copy is clean.
+                if (
+                    docked &&
+                    auto.current?.enabled &&
+                    current.paper.link?.auto &&
+                    remote.body !== link.body &&
+                    current.paper.body === link.body &&
+                    !auto.current?.scheduled &&
+                    !editor.current?.hasFocus &&
+                    dialog !== 'send'
+                ) {
+                    current.edit({
+                        body: remote.body,
+                        cursor: remote.body.length,
+                        link: { ...current.paper.link, body: remote.body },
+                    });
+                    resetEditor((v) => v + 1);
+                    return;
+                }
                 setRemoteChanged(remote.body !== link.body);
                 return;
             }
@@ -433,10 +490,10 @@ function App({ host }: { host: Host }) {
             window.noteChanged = undefined;
             window.removeEventListener('focus', refresh);
         };
-    }, [paper, paper?.link, paper?.creating, dialog === 'send']);
+    }, [paper, paper?.link, paper?.creating, docked, dialog === 'send']);
 
     useLayoutEffect(() => {
-        if (!paper || !paper.panel || dialog === 'settings') return;
+        if (!paper || (!paper.panel && !choosingNote) || dialog === 'settings') return;
         let active = true;
         void notebooks(host)
             .then(({ books, selected }) => {
@@ -450,7 +507,7 @@ function App({ host }: { host: Host }) {
         return () => {
             active = false;
         };
-    }, [paper, paper?.panel, paper?.link?.id, linkedBook, dialog === 'settings']);
+    }, [paper, paper?.panel, paper?.link?.id, linkedBook, choosingNote, dialog === 'settings']);
 
     useLayoutEffect(() => {
         if (pageInput.current && pageInput.current !== document.activeElement)
@@ -480,14 +537,22 @@ function App({ host }: { host: Host }) {
         if (back) viewer.current!.restore(back);
         setBack(null);
     }
-    function zoom(value: Zoom) {
+    function zoom(value: Zoom, pointer?: WheelEvent) {
         showMenu();
         closeSelection();
         draft.current?.edit({ zoom: value });
-        viewer.current?.setZoom(value);
+        viewer.current?.setZoom(value, pointer);
     }
-    function scale(delta: number) {
-        zoom(clamp(Math.round((factor + delta) * 10) / 10, 0.3, 4));
+    function scale(delta: number, pointer?: WheelEvent) {
+        zoom(clamp(Math.round((factor + delta) * 10) / 10, 0.3, 4), pointer);
+    }
+    function fitText() {
+        const value = viewer.current?.textZoom();
+        if (value) zoom(value);
+        else {
+            showMenu();
+            message('No selectable text on this page.');
+        }
     }
     function change(marks: Mark[], history = true) {
         const current = draft.current!;
@@ -507,25 +572,31 @@ function App({ host }: { host: Host }) {
         closeSelection();
         setToast('');
     }
-    function highlight(sel: SelectionAt, c: Color = color) {
-        const data = draft.current!.paper;
-        const existing = data.marks.find(
+    function existingMark(sel: SelectionAt) {
+        return draft.current!.paper.marks.find(
             (m) =>
                 m.id === sel.markId ||
                 (m.text === sel.text && JSON.stringify(m.fragments) === JSON.stringify(sel.fragments)),
         );
+    }
+    function makeMark(sel: SelectionAt, color: Color): Mark {
+        return {
+            text: sel.text,
+            fragments: sel.fragments,
+            id: crypto.randomUUID().replaceAll('-', '').slice(0, 12),
+            color,
+        };
+    }
+    function highlight(sel: SelectionAt, c: Color = color) {
+        const data = draft.current!.paper;
+        const existing = existingMark(sel);
         if (existing) {
             if (existing.color === c) return existing;
             const updated = { ...existing, color: c };
             change(data.marks.map((m) => (m === existing ? updated : m)));
             return updated;
         }
-        const mark = {
-            text: sel.text,
-            fragments: sel.fragments,
-            id: crypto.randomUUID().replaceAll('-', '').slice(0, 12),
-            color: c,
-        };
+        const mark = makeMark(sel, c);
         change([...data.marks, mark]);
         return mark;
     }
@@ -537,15 +608,31 @@ function App({ host }: { host: Host }) {
     function removeMark() {
         change(paper!.marks.filter((m) => m.id !== selected!.markId));
         closeSelection();
-        message('Highlight removed', true);
+        message('Highlight removed', 'undo');
     }
-    function addMarks(marks: Mark[], extra = '') {
+    async function saveQuote(current: Draft) {
+        const sync = auto.current!;
+        await sync.flush();
+        if (!(await current.flush()) || current !== draft.current) return;
+        const { link, body } = current.paper;
+        message(link?.body === body ? 'Saved to paper note' : 'Saved to local draft', 'open');
+    }
+    function addMarks(marks: Mark[], extra = '', background = false) {
         const current = draft.current!.paper;
         const view = editor.current!;
         const content = marks.map((m) => quote(current.id, m)).join('\n\n');
         const index = marks.length === 1 ? current.body.indexOf(anchor(current.id, marks[0])) : -1;
-        panel('notes');
+        if (!background) panel('notes');
         closeSelection();
+        if (background) {
+            if (index === -1 || extra) {
+                const text = [index === -1 ? content : '', extra].filter(Boolean).join('\n\n');
+                insert(view, text, 'background');
+            }
+            scroller.current?.focus({ preventScroll: true });
+            void saveQuote(draft.current!);
+            return;
+        }
         if (index >= 0) {
             const line = view.state.doc.lineAt(index);
             const at =
@@ -566,13 +653,41 @@ function App({ host }: { host: Host }) {
             if (innerWidth <= 1000 && marks.length === 1) viewer.current?.reveal(marks[0]);
         });
     }
-    function cite(extra = '') {
+    function cite(extra = '', destination?: string) {
         if (!selected) return;
-        const m = paper!.marks.find((m) => m.id === selected.markId) ?? highlight(selected);
-        addMarks([m], extra);
+        const existing = existingMark(selected);
+        const active = docked ? host.dock?.current() : undefined;
+        const link = paper!.link;
+        // When the paper note itself is being edited, keep Inkdrop's unsaved buffer and undo history.
+        const live =
+            active?.editable &&
+            active.id === link?.id &&
+            auto.current?.enabled &&
+            !auto.current.scheduled &&
+            paper!.body === link.body;
+        if (host.dock && (destination || live)) {
+            const mark = existing ?? makeMark(selected, color);
+            const id = destination ?? active!.id;
+            const text = quote(paper!.id, mark) + (extra ? '\n\n' + extra : '');
+            let receipt: InsertedQuote;
+            try {
+                receipt = host.dock.insert(id, text);
+            } catch (e) {
+                setError((e as Error).message);
+                setTarget(undefined);
+                return;
+            }
+            if (!existing) change([...paper!.marks, mark]);
+            closeSelection();
+            scroller.current?.focus({ preventScroll: true });
+            message('Added to ' + receipt.title, receipt);
+            return;
+        }
+        const m = existing ?? highlight(selected);
+        addMarks([m], extra, docked && paper!.panel !== 'notes');
     }
     function pointerDown(e: PointerEvent) {
-        if (e.button !== 0 || !paper || busy) return;
+        if ((e.button !== 0 && e.button !== 1) || !paper || busy) return;
         const view = scroller.current!;
         if (e.target === view) {
             const rect = view.getBoundingClientRect();
@@ -582,6 +697,17 @@ function App({ host }: { host: Host }) {
         }
         setMenu((prev) => (prev === 'find' ? prev : null));
         closeSelection();
+        if (e.button === 1 || mode === 'pan') {
+            e.preventDefault();
+            view.setPointerCapture(e.pointerId);
+            view.classList.add('panning');
+            pan.current = {
+                id: e.pointerId,
+                x: e.clientX + view.scrollLeft,
+                y: e.clientY + view.scrollTop,
+            };
+            return;
+        }
         if (mode !== 'area') {
             textDrag.current = { id: e.pointerId };
             return;
@@ -604,12 +730,26 @@ function App({ host }: { host: Host }) {
         const sel = getSelection();
         if (sel?.rangeCount && !sel.isCollapsed) drag.range = sel.getRangeAt(0).cloneRange();
     }
+    function endPan() {
+        if (!pan.current) return;
+        const view = scroller.current!;
+        const { id } = pan.current;
+        pan.current = null;
+        view.classList.remove('panning');
+        if (view.hasPointerCapture(id)) view.releasePointerCapture(id);
+    }
     function pointerCancel() {
+        endPan();
         textDrag.current = null;
         region.current?.preview.remove();
         region.current = null;
     }
     function pointerMove(e: PointerEvent) {
+        const grab = pan.current;
+        if (grab?.id === e.pointerId) {
+            scroller.current!.scrollTo(grab.x - e.clientX, grab.y - e.clientY);
+            return;
+        }
         const area = region.current;
         if (!area) return;
         const r = area.page.getBoundingClientRect();
@@ -623,6 +763,7 @@ function App({ host }: { host: Host }) {
         });
     }
     function pointerUp(e: PointerEvent) {
+        if (pan.current?.id === e.pointerId) return endPan();
         const drag = textDrag.current;
         if (!region.current && drag?.id !== e.pointerId) return;
         textDrag.current = null;
@@ -769,7 +910,7 @@ function App({ host }: { host: Host }) {
             const local = current.paper.body;
             const combined = local === body ? local : [body, local].filter(Boolean).join('\n\n');
             panel('notes');
-            if (combined !== local) insert(editor.current!, combined, true);
+            if (combined !== local) insert(editor.current!, combined, 'replace');
         }
         if (action === 'load') {
             if (current.paper.body) {
@@ -778,7 +919,7 @@ function App({ host }: { host: Host }) {
                     throw new ReaderError('Backup failed. Your draft is unchanged.');
             }
             panel('notes');
-            insert(editor.current!, body, true);
+            insert(editor.current!, body, 'replace');
         }
         auto.current?.stop();
         setDeleted(false);
@@ -796,7 +937,8 @@ function App({ host }: { host: Host }) {
             );
     }
     function cancel() {
-        if (selected) closeSelection();
+        if (choosingNote) setTarget(undefined);
+        else if (selected) closeSelection();
         else if (menu) showMenu();
         else if (mode !== 'read') {
             region.current?.preview.remove();
@@ -804,6 +946,7 @@ function App({ host }: { host: Host }) {
             setMode('read');
         } else if (editor.current?.hasFocus) scroller.current?.focus({ preventScroll: true });
         else if (focus) setFocus(false);
+        else if (expanded && host.dock) setExpanded(false);
         else if (back) setBack(null);
         else scroller.current?.focus({ preventScroll: true });
     }
@@ -899,6 +1042,12 @@ function App({ host }: { host: Host }) {
     }
     useLayoutEffect(() => {
         window.closeReader = () => close();
+        window.jumpReader = (target) => {
+            if (busy || dialog) return;
+            showMenu();
+            closeSelection();
+            jumpTo(target);
+        };
         document.addEventListener('keydown', keydown);
         function copy(e: ClipboardEvent) {
             const anchor = getSelection()?.anchorNode;
@@ -916,10 +1065,11 @@ function App({ host }: { host: Host }) {
         document.addEventListener('pointerdown', outside, true);
         document.addEventListener('pointerup', pointerUp, true);
         document.addEventListener('pointercancel', pointerCancel, true);
+        window.addEventListener('blur', endPan);
         function wheel(e: WheelEvent) {
             if (e.ctrlKey || e.metaKey) {
                 e.preventDefault();
-                scale(e.deltaY > 0 ? -0.1 : 0.1);
+                scale(e.deltaY > 0 ? -0.1 : 0.1, e);
             }
         }
         const container = scroller.current!;
@@ -930,6 +1080,7 @@ function App({ host }: { host: Host }) {
             document.removeEventListener('pointerdown', outside, true);
             document.removeEventListener('pointerup', pointerUp, true);
             document.removeEventListener('pointercancel', pointerCancel, true);
+            window.removeEventListener('blur', endPan);
             container.removeEventListener('wheel', wheel);
         };
     });
@@ -967,7 +1118,7 @@ function App({ host }: { host: Host }) {
     return (
         <main
             data-theme={isDark ? 'dark' : 'light'}
-            class={`${focus ? 'focus' : ''} ${peek || menu || mode !== 'read' ? 'peek' : ''} ${mode}`}
+            class={`${docked ? 'docked' : ''} ${focus ? 'focus' : ''} ${peek || menu || mode !== 'read' ? 'peek' : ''} ${mode}`}
             onDragOver={(e) => {
                 if (e.dataTransfer?.types.includes('Files')) {
                     e.preventDefault();
@@ -1016,7 +1167,11 @@ function App({ host }: { host: Host }) {
                                 aria-label="Recent papers"
                                 aria-expanded={menu === 'library'}
                             >
-                                <span>{paper.title}</span>
+                                {viewportWidth < 460 ? (
+                                    <FileText size={18} />
+                                ) : (
+                                    <span>{paper.title}</span>
+                                )}
                                 <ChevronDown size={14} />
                             </button>
                             {menu === 'library' && (
@@ -1060,8 +1215,7 @@ function App({ host }: { host: Host }) {
                                     }}
                                     onBlur={(e) => (e.currentTarget.value = String(page))}
                                 />
-                                <span>/</span>
-                                {paper.pageCount}
+                                <span>/ {paper.pageCount}</span>
                             </div>
                             <IconButton
                                 icon={ChevronRight}
@@ -1070,7 +1224,11 @@ function App({ host }: { host: Host }) {
                                 onClick={() => viewer.current!.go(page + 1)}
                             />
                             <div class="menu-host zoom-host">
-                                <button class="zoom" title="Zoom" onClick={() => showMenu('zoom')}>
+                                <button
+                                    class="zoom"
+                                    title="Zoom · Ctrl + wheel · Middle-drag to pan"
+                                    onClick={() => showMenu('zoom')}
+                                >
                                     {Math.round(factor * 100)}%<ChevronDown size={13} />
                                 </button>
                                 {menu === 'zoom' && (
@@ -1088,6 +1246,10 @@ function App({ host }: { host: Host }) {
                                                 onClick={() => scale(0.1)}
                                             />
                                         </div>
+                                        <button class="menu-item" onClick={fitText}>
+                                            Fit text{' '}
+                                            {typeof paper.zoom === 'object' && <Check size={15} />}
+                                        </button>
                                         {(
                                             [
                                                 ['auto', 'Auto fit'],
@@ -1109,12 +1271,6 @@ function App({ host }: { host: Host }) {
                             </div>
                         </div>
                         <div class="bar-right">
-                            {mode === 'area' && (
-                                <button class="active" onClick={() => toggleTool('area')}>
-                                    <Scan />
-                                    Select area
-                                </button>
-                            )}
                             <div class="menu-host">
                                 <IconButton
                                     icon={Search}
@@ -1131,6 +1287,24 @@ function App({ host }: { host: Host }) {
                                     />
                                 )}
                             </div>
+                            {mode === 'pan' && (
+                                <IconButton
+                                    icon={Hand}
+                                    label="Turn off hand tool"
+                                    active
+                                    onClick={() => toggleTool('pan')}
+                                />
+                            )}
+                            {mode === 'area' && (
+                                <button
+                                    class="active area-tool"
+                                    aria-label="Select area"
+                                    onClick={() => toggleTool('area')}
+                                >
+                                    <Scan />
+                                    {viewportWidth > 600 && 'Select area'}
+                                </button>
+                            )}
                             <div class="menu-host pen-host">
                                 <IconButton
                                     icon={Highlighter}
@@ -1183,11 +1357,37 @@ function App({ host }: { host: Host }) {
                                             shortcut="Ctrl O"
                                             action={pick}
                                         />
+                                        {docked && (
+                                            <MenuItem
+                                                icon={ArrowLeftRight}
+                                                label="Swap sides"
+                                                action={() => {
+                                                    host.dock!.move();
+                                                    showMenu();
+                                                }}
+                                            />
+                                        )}
+                                        {docked && linked && (
+                                            <MenuItem
+                                                icon={NotebookPen}
+                                                label="Open paper note"
+                                                action={() => {
+                                                    showMenu();
+                                                    openInInkdrop(linked.id);
+                                                }}
+                                            />
+                                        )}
                                         <MenuItem
                                             icon={Focus}
                                             label={focus ? 'Exit focus mode' : 'Focus mode'}
                                             shortcut="F"
                                             action={showFocus}
+                                        />
+                                        <MenuItem
+                                            icon={Hand}
+                                            label={mode === 'pan' ? 'Turn off hand tool' : 'Hand tool'}
+                                            shortcut="Middle drag"
+                                            action={() => toggleTool('pan')}
                                         />
                                         <MenuItem
                                             icon={Scan}
@@ -1314,6 +1514,10 @@ function App({ host }: { host: Host }) {
                         onPointerDown={(e) => pointerDown(e as PointerEvent)}
                         onPointerOut={(e) => pointerOut(e as PointerEvent)}
                         onPointerMove={(e) => pointerMove(e as PointerEvent)}
+                        onLostPointerCapture={endPan}
+                        onAuxClick={(e) => {
+                            if (e.button === 1) e.preventDefault();
+                        }}
                     >
                         <div class="pdfViewer" />
                     </div>
@@ -1426,7 +1630,7 @@ function App({ host }: { host: Host }) {
                                 deleted={deleted}
                                 mayLink={!!mayLink}
                                 hasQuotes={!!rest.length}
-                                open={(id) => void close(id)}
+                                open={openInInkdrop}
                                 settings={settings}
                                 send={() => {
                                     if (!paper.body.trim() && rest.length) addMarks(rest);
@@ -1453,6 +1657,43 @@ function App({ host }: { host: Host }) {
                             scroller.current?.focus({ preventScroll: true });
                         }}
                     />
+                ) : choosingNote ? (
+                    <Float selection={selected}>
+                        <div class="quote-choices">
+                            <div>
+                                <strong>Add to</strong>
+                                <IconButton
+                                    icon={X}
+                                    label="Back to selection"
+                                    onClick={() => setTarget(undefined)}
+                                />
+                            </div>
+                            <button onClick={() => cite()}>
+                                <NotebookPen />
+                                <span>
+                                    Paper note{' '}
+                                    <small>
+                                        {sync?.enabled ? notebook || 'Inkdrop' : 'Local draft'} ·
+                                        Default
+                                    </small>
+                                </span>
+                            </button>
+                            <button
+                                disabled={!target?.editable}
+                                onClick={() => target && cite('', target.id)}
+                            >
+                                <FileText />
+                                <span>
+                                    Current note{' '}
+                                    <small>
+                                        {target?.editable
+                                            ? 'Append to ' + target.title
+                                            : 'Open an editable private note in Inkdrop'}
+                                    </small>
+                                </span>
+                            </button>
+                        </div>
+                    </Float>
                 ) : (
                     <Float selection={selected}>
                         <Dots
@@ -1461,7 +1702,7 @@ function App({ host }: { host: Host }) {
                         />
                         <span class="divider" />
                         {selected.text && (
-                            <div class="translate-pair">
+                            <div class="split-action">
                                 <button
                                     onClick={() => setTranslating('quick')}
                                     title={
@@ -1482,10 +1723,21 @@ function App({ host }: { host: Host }) {
                                 </button>
                             </div>
                         )}
-                        <button onClick={() => cite()} title="Add note  N">
-                            <NotebookPen />
-                            Add note
-                        </button>
+                        <div class={docked ? 'split-action' : ''}>
+                            <button onClick={() => cite()} title="Add to paper note  N">
+                                <NotebookPen />
+                                Add note
+                            </button>
+                            {docked && (
+                                <button
+                                    aria-label="Note destination"
+                                    title="Choose where to insert this quote"
+                                    onClick={() => setTarget(host.dock!.current() ?? null)}
+                                >
+                                    <ChevronDown size={13} />
+                                </button>
+                            )}
+                        </div>
                         {selected.text && (
                             <IconButton
                                 icon={Copy}
@@ -1511,8 +1763,43 @@ function App({ host }: { host: Host }) {
             {busy && paper && <div class="pending">Opening…</div>}
             {toast && !dialog && (
                 <div class="toast" role="status">
-                    {toast}
-                    {showUndo && <button onClick={() => undo()}>Undo</button>}
+                    <span title={toast}>{toast}</span>
+                    {typeof toastAction === 'object' && (
+                        <>
+                            <button
+                                onClick={() => {
+                                    message(
+                                        toastAction.undo()
+                                            ? 'Quote removed'
+                                            : 'Note changed. Use Undo in Inkdrop.',
+                                    );
+                                    scroller.current?.focus({ preventScroll: true });
+                                }}
+                            >
+                                Undo
+                            </button>
+                            <button
+                                onClick={() => {
+                                    setToast('');
+                                    toastAction.show();
+                                }}
+                            >
+                                Go to note
+                            </button>
+                        </>
+                    )}
+                    {toastAction === 'undo' && <button onClick={() => undo()}>Undo</button>}
+                    {toastAction === 'open' && paper && (
+                        <button
+                            onClick={() => {
+                                setToast('');
+                                if (linked && linked.body === paper.body) openInInkdrop(linked.id);
+                                else panel('notes');
+                            }}
+                        >
+                            Open
+                        </button>
+                    )}
                 </div>
             )}
             {error && (

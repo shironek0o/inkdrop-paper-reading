@@ -447,6 +447,18 @@ footer,
     scrollbar-gutter: stable both-edges;
     overflow-anchor: none;
 }
+.docked .pdf-area {
+    scrollbar-gutter: stable;
+}
+.pan .pdf-area,
+.pan .pdf-area * {
+    cursor: grab !important;
+    user-select: none !important;
+}
+.pdf-area.panning,
+.pdf-area.panning * {
+    cursor: grabbing !important;
+}
 .pdfViewer {
     padding: 16px 0 0;
     box-sizing: border-box;
@@ -581,9 +593,15 @@ footer,
 .toast,
 .alert {
     pointer-events: auto;
+    width: max-content;
     z-index: 15;
     line-height: 1.65;
     max-width: calc(100vw - 56px);
+}
+.toast span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 .toast button,
 .alert button {
@@ -1149,18 +1167,18 @@ footer .detail {
     align-items: center;
     gap: 2px;
 }
-.translate-pair {
+.split-action {
     display: flex;
     align-items: center;
 }
-.translate-pair button:first-child {
+.split-action button:first-child {
     padding-right: 5px;
 }
-.translate-pair button:last-child {
+.split-action button:last-child {
     padding: 0 3px;
     color: var(--muted);
 }
-.translate-pair button:last-child svg {
+.split-action button:last-child svg {
     width: 13px;
     height: 13px;
 }
@@ -1172,6 +1190,53 @@ footer .detail {
 }
 .selection-bar button {
     gap: 5px;
+}
+.quote-choices {
+    width: min(272px, 100vw - 38px);
+}
+.quote-choices > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 9px;
+    border-bottom: 1px solid var(--line);
+}
+.quote-choices strong {
+    font-weight: 550;
+}
+.split-action {
+    border-radius: 6px;
+}
+.split-action:hover,
+.split-action:focus-within {
+    background: var(--soft);
+}
+.split-action + .split-action {
+    margin-left: 6px;
+}
+.current-title {
+    display: block;
+    padding: 6px 9px;
+    overflow-wrap: anywhere;
+    max-height: 72px;
+    overflow: auto;
+    font-weight: 550;
+}
+.quote-choices button:not(.icon-btn) {
+    display: flex;
+    width: 100%;
+    text-align: left;
+    padding: 6px 8px;
+    gap: 10px;
+}
+.quote-choices span {
+    flex: 1;
+    min-width: 0;
+}
+.quote-choices small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 .modal {
     width: 436px;
@@ -1611,10 +1676,17 @@ textarea {
     .zoom {
         padding: 0 5px;
     }
-    .zoom-menu {
-        left: auto;
-        right: -36px;
+    .zoom-menu,
+    .more {
+        position: fixed;
+        top: var(--toolbar);
+        right: 10px;
         transform: none;
+    }
+    .zoom-menu {
+        left: 50%;
+        right: auto;
+        transform: translateX(-50%);
     }
     .window-controls span {
         display: none;
@@ -1629,24 +1701,82 @@ textarea {
         font-size: 12px;
     }
 }
+@media (max-width: 459px) {
+    .topbar {
+        padding-inline: 7px;
+        grid-template-columns: auto auto 1fr auto;
+    }
+    .topbar .title {
+        height: 32px;
+        gap: 1px;
+        padding: 0;
+    }
+    .topbar .title > svg:first-child {
+        display: block;
+        width: 18px !important;
+        height: 18px !important;
+        color: var(--text);
+    }
+    .topbar .icon-btn,
+    .topbar .area-tool {
+        min-width: 28px;
+        height: 32px;
+        padding-inline: 5px;
+    }
+    .area .pen-host,
+    .pan .pen-host,
+    .ink-color > svg {
+        display: none;
+    }
+    .ink-color {
+        padding: 0 4px;
+    }
+    .folio input {
+        width: 3ch;
+        padding: 0;
+    }
+    .topbar:not(.welcome) .window-controls::before {
+        margin-inline: 4px;
+    }
+    .folio {
+        padding-right: 8px;
+        white-space: nowrap;
+    }
+    .pen-host .nib {
+        position: fixed;
+        top: var(--toolbar);
+        right: 10px;
+    }
+}
+@media (max-width: 410px) {
+    .topbar:not(.welcome) .window-controls::before {
+        display: none;
+    }
+}
 @media (max-width: 480px) {
     .bar-left,
     .bar-right,
     .pager {
         gap: 0;
     }
-    .topbar {
-        padding: 0 3px;
-    }
-    .title {
-        padding: 0 3px;
-    }
     .pager .zoom {
         font-size: 12px;
     }
-    .zoom > svg,
-    .title > svg {
-        display: none;
+    .zoom {
+        gap: 1px;
+        padding-inline: 2px;
+    }
+    .zoom > svg {
+        width: 12px !important;
+    }
+    .split-action {
+        background: var(--soft);
+    }
+    .selection-bar .split-action button:first-child {
+        padding-right: 2px;
+    }
+    .selection-bar .split-action button:last-child {
+        padding: 0 4px;
     }
     .whole-head > div {
         display: grid;
@@ -1669,7 +1799,7 @@ textarea {
     .selection-bar button {
         padding: 0 5px;
     }
-    .selection-bar button:not(.icon-btn, .translate-pair button:last-child) > svg {
+    .selection-bar button:not(.icon-btn, .split-action button:last-child) > svg {
         display: none;
     }
 }

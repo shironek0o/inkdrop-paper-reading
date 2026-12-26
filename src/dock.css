@@ -1,0 +1,98 @@
+.main-layout > .paper-reading-slot {
+    flex: 0 1 0;
+    min-width: 0;
+    anchor-name: --paper-reading-slot;
+}
+.main-layout > .paper-reading-slot ~ .editor-layout {
+    anchor-name: --paper-reading-editor;
+    height: calc(100% - var(--paper-reading-height, 0px));
+}
+.main-layout > .paper-reading-slot[data-top] ~ .editor-layout {
+    align-self: flex-end;
+}
+#paper-reading[open][data-side]:not(:modal) {
+    position-anchor: --paper-reading-slot;
+    inset: anchor(top) auto auto anchor(left);
+    width: anchor-size(width);
+    height: anchor-size(height);
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+    animation: none;
+    background: var(--editor-background, var(--page-background, Canvas));
+}
+#paper-reading[data-side='right']:not(:modal) {
+    padding-left: 8px;
+}
+#paper-reading[data-side='left']:not(:modal) {
+    padding-right: 8px;
+}
+#paper-reading[open]:is([data-side='bottom'], [data-side='top']):not(:modal) {
+    left: anchor(--paper-reading-editor left);
+    width: anchor-size(--paper-reading-editor width);
+    height: auto;
+}
+#paper-reading[open][data-side='bottom']:not(:modal) {
+    top: anchor(--paper-reading-editor bottom);
+    bottom: anchor(bottom);
+    padding-top: 8px;
+}
+#paper-reading[open][data-side='top']:not(:modal) {
+    bottom: anchor(--paper-reading-editor top);
+    padding-bottom: 8px;
+}
+#paper-reading > [role='separator'] {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    border-left: 1px solid var(--border-color, #809aaa55);
+    box-sizing: border-box;
+    z-index: 1;
+}
+#paper-reading[data-side='left'] > [role='separator'] {
+    left: auto;
+    right: 0;
+    border-left: none;
+    border-right: 1px solid var(--border-color, #809aaa55);
+}
+#paper-reading > [aria-orientation='horizontal'] {
+    width: 100%;
+    height: 8px;
+    cursor: row-resize;
+    border-left: none;
+    border-top: 1px solid var(--border-color, #809aaa55);
+}
+#paper-reading[data-side='top'] > [role='separator'] {
+    top: auto;
+    bottom: 0;
+    border-top: none;
+    border-bottom: 1px solid var(--border-color, #809aaa55);
+}
+#paper-reading > [role='separator']::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    border-radius: 3px;
+    width: 3px;
+    height: 36px;
+    background: #809aaa80;
+}
+#paper-reading > [aria-orientation='horizontal']::after {
+    width: 36px;
+    height: 3px;
+}
+#paper-reading > [role='separator']:is(:hover, :active, :focus-visible)::after {
+    background: #5198c3;
+}
+#paper-reading[data-resizing] iframe {
+    pointer-events: none;
+}
+#paper-reading:modal > [role='separator'] {
+    display: none;
+}

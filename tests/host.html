@@ -10,13 +10,16 @@
     </head>
     <body>
         <script>
+            const testEditor = window.loadTestEditor?.();
             window.module = { exports: {} };
             window.require = (name) => {
                 if (name === 'react') return testReact;
+                if (name === '@codemirror/commands') return testEditor || {};
                 throw new Error('Unexpected dependency ' + name);
             };
         </script>
         <script src="../lib/index.js"></script>
+        <div id="main:full"></div>
         <nav id="sidebar-menu"></nav>
         <div id="editor-header"></div>
         <a id="citation">Read citation</a>
@@ -47,8 +50,41 @@
                 SideBarMenuItem: ({ className, renderIcon, onClick, children }) =>
                     testReact.h('button', { className, onClick }, renderIcon(), children),
             };
-            const mount = (layout, ref, name) =>
-                testReact.render(testReact.h(classes[name]), document.getElementById(layout));
+            const mount = (layout, ref, name) => {
+                const { h, render } = testReact;
+                if (layout === 'main:full') {
+                    document.body.style.margin = '0';
+                    render(
+                        h(
+                            'div',
+                            { className: 'main-layout', style: 'display:flex;height:90vh' },
+                            h(classes[name]),
+                            h('div', {
+                                className: 'editor-layout',
+                                style: 'flex:1;min-width:0;overflow:auto',
+                            }),
+                        ),
+                        document.getElementById(layout),
+                    );
+                    state.editing = {
+                        _id: 'note:native',
+                        title: 'Research ideas',
+                        bookId: 'book:1',
+                        body: 'First thought. Last thought.',
+                    };
+                    state.editor = new testEditor.EditorView({
+                        doc: state.editing.body,
+                        parent: document.querySelector('.editor-layout'),
+                        extensions: [
+                            testEditor.EditorView.updateListener.of(({ state: view }) => {
+                                state.editing.body = view.doc.toString();
+                            }),
+                            testEditor.history(),
+                            testEditor.keymap.of(testEditor.historyKeymap),
+                        ],
+                    });
+                } else render(h(classes[name]), document.getElementById(layout));
+            };
             let toggle;
             const env = {
                 isMainWindow: true,
@@ -63,11 +99,14 @@
                     },
                 },
                 layouts: {
+                    getLayout: (layout) =>
+                        testEditor && layout === 'main:full' ? ['EditorLayout'] : undefined,
                     insertComponentToLayoutAfter: mount,
                     insertComponentToLayoutBefore: mount,
                     removeComponentFromLayout: (layout) =>
                         testReact.render(null, document.getElementById(layout)),
                 },
+                getActiveEditor: () => state.editor,
                 commands: {
                     add(_, name, command) {
                         toggle = command.didDispatch;

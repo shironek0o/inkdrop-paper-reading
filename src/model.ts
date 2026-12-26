@@ -5,7 +5,7 @@ export type Fragment = { page: number; boxes: Box[] };
 export type SelectionData = { text: string; fragments: Fragment[] };
 export type Mark = SelectionData & { id: string; color: Color };
 export type Location = { page: number; top: number; left: number };
-export type Zoom = 'auto' | 'width' | number;
+export type Zoom = 'auto' | 'width' | number | { textWidth: number; center: number };
 
 export type Paper = {
     id: string;
@@ -38,8 +38,17 @@ export class ReaderError extends Error {
     name = 'ReaderError';
 }
 
+export type CurrentNote = { id: string; title: string; editable: boolean };
+export type InsertedQuote = { title: string; undo(): boolean; show(): void };
+
 export type Host = {
     setMode(mode: 'welcome' | 'reader' | 'expanded'): void;
+    dock?: {
+        move(): void;
+        current(): CurrentNote | undefined;
+        insert(id: string, text: string): InsertedQuote;
+        open(id: string): void;
+    };
     assistant: ReturnType<typeof import('./ai.ts').assistant>;
     full: Host['assistant'];
     clearCache(): void;
@@ -64,6 +73,7 @@ declare global {
     interface Window {
         launchReader: (host: Host) => void;
         closeReader?: () => Promise<void>;
+        jumpReader?: (jump: Jump) => void;
         noteChanged?: (id: string) => void;
     }
 }

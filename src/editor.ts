@@ -1,6 +1,6 @@
 import { EditorState, RangeSetBuilder } from '@codemirror/state';
 import { EditorView, Decoration, WidgetType, placeholder, keymap } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { markdown, markdownKeymap } from '@codemirror/lang-markdown';
 import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
@@ -98,20 +98,4 @@ export function createEditor(
             }),
         ],
     });
-}
-
-export function insert(editor: EditorView, text: string, replaceAll = false) {
-    const { doc, selection } = editor.state;
-    const from = replaceAll ? 0 : selection.main.head;
-    const before = doc.sliceString(Math.max(0, from - 2), from);
-    const gap = from === 0 || before === '\n\n' ? '' : before.endsWith('\n') ? '\n' : '\n\n';
-    const content = replaceAll ? text : gap + text + '\n\n';
-    const next = content + (!replaceAll && from < doc.length ? '\n' : '');
-    editor.dispatch({
-        changes: { from, to: replaceAll ? doc.length : from, insert: next },
-        selection: { anchor: from + content.length },
-        annotations: isolateHistory.of('full'),
-        scrollIntoView: true,
-    });
-    editor.focus();
 }

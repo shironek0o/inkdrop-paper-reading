@@ -32,6 +32,7 @@ declare global {
             opened?: string;
             error: string;
             copy: string;
+            url?: string;
             closed: number;
             pauseOnRequest?: number;
             fail: boolean;
@@ -75,7 +76,27 @@ const testReact = buildSync({
     bundle: true,
     write: false,
 }).outputFiles[0].text;
-async function launch(page: Page, automatic = false) {
+async function launch(page: Page, automatic = false, dock = false) {
+    if (dock) {
+        const editor = buildSync({
+            stdin: {
+                contents: `export { EditorView, keymap } from '@codemirror/view';
+                    export { history, historyKeymap, isolateHistory, undo } from '@codemirror/commands';`,
+                resolveDir: process.cwd(),
+            },
+            format: 'iife',
+            globalName: 'testEditor',
+            bundle: true,
+            write: false,
+        });
+        // CodeMirror checks document styles on import, after <html> exists.
+        await page.addInitScript({
+            content:
+                'window.loadTestEditor = () => {' +
+                editor.outputFiles[0].text +
+                ';return testEditor;};',
+        });
+    }
     await page.addInitScript({ content: testReact + ';window.testReact = testReact;' });
     await page.exposeFunction('readReader', () => readFile('lib/reader.html', 'utf8'));
     await page.goto(pathToFileURL(resolve('tests/host.html')).href);
@@ -85,8 +106,8 @@ async function launch(page: Page, automatic = false) {
     await expect(button(r, 'Choose PDF')).toBeEnabled();
     return r;
 }
-async function open(page: Page, automatic = false) {
-    const r = await launch(page, automatic);
+async function open(page: Page, automatic = false, dock = false) {
+    const r = await launch(page, automatic, dock);
     await r.locator('input[type=file]').setInputFiles(await examplePdf());
     await expect(r.getByText(sentence, { exact: true })).toBeVisible();
     return r;
@@ -96,7 +117,8 @@ async function select(page: Page, r: FrameLocator, line = sentence, end = line, 
         (await r.locator('.textLayer').getByText(text, { exact: true }).first().boundingBox())!;
     const left = await bounds(line);
     const right = end === line ? left : await bounds(end);
-    const first: [number, number] = [left.x + 0.4, left.y + left.height / 2];
+    // Chromium floors mouse coordinates. Start on the first pixel inside the glyph.
+    const first: [number, number] = [Math.ceil(left.x) + 0.1, left.y + left.height / 2];
     const last: [number, number] = [right.x + right.width - 0.5, right.y + right.height / 2];
     await page.mouse.move(...(reverse ? last : first));
     await page.mouse.down();
@@ -682,7 +704,8 @@ test('Only an explicit selection goes to Gemini, and changing the service waits 
         .getByText(sentence, { exact: true })
         .boundingBox())!;
     const bottom = selectedLine.y + selectedLine.height;
-    expect((await r.locator('.selection-bar').boundingBox())!.y).toBeGreaterThan(bottom);
+    const toolbar = (await r.locator('.selection-bar').boundingBox())!;
+    expect(toolbar.y + toolbar.height).toBeLessThan(selectedLine.y);
     await page.keyboard.press('t');
     await expect(r.getByText(/only the selected text/)).toBeVisible();
     expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(0);
@@ -1539,4 +1562,408 @@ test('A dropped PDF can be marked and reopened after deleting the original test 
     await page.locator('.paper-reading-button').click();
     await expect(r.locator('.mark.blue')).toHaveCount(1);
     await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+});
+
+test('Middle drag pans a zoomed PDF, releases outside it, and leaves left drag for selection', async ({
+    page,
+}) => {
+    const r = await open(page, true, true);
+    await r.locator('.zoom').click();
+    await button(r, '200%').click();
+    const pdf = r.locator('.pdf-area');
+    const area = (await pdf.boundingBox())!;
+    const x = area.x + area.width * 0.7,
+        y = area.y + area.height * 0.6;
+    const position = () => pdf.evaluate((el) => [el.scrollLeft, el.scrollTop]);
+    await page.mouse.move(x, y);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(x - 140, y - 105, { steps: 5 });
+    await expect.poll(position).toEqual([140, 105]);
+    await page.mouse.move(area.x - 45, y - 120, { steps: 5 });
+    await page.mouse.up({ button: 'middle' });
+    await expect(pdf).not.toHaveClass(/panning/);
+    const at = await position();
+    expect(at[0]).toBeGreaterThan(140);
+    await page.mouse.move(x, y, { steps: 3 });
+    expect(await position()).toEqual(at);
+    await expect(r.locator('.selection-bar')).toHaveCount(0);
+    await button(r, 'More').click();
+    await button(r, 'Hand tool').click();
+    await page.mouse.move(x - 100, y - 100);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(position).toEqual([at[0] - 100, at[1] - 100]);
+    await button(r, 'Turn off hand tool').click();
+    await r.locator('.zoom').click();
+    await button(r, 'Fit width').click();
+    await select(page, r);
+    await button(r, 'Yellow highlighter').click();
+    await expect(r.locator('.selection-bar')).toHaveCount(0);
+});
+
+test('The native dock resizes, swaps sides, stacks when narrow and restores without reloading the PDF', async ({
+    page,
+}) => {
+    const r = await open(page, true, true);
+    const shell = page.locator('#paper-reading');
+    const native = page.locator('.editor-layout');
+    const grip = page.getByRole('separator', { name: 'Resize paper' });
+    const before = (await shell.boundingBox())!;
+    await expect(shell).toHaveAttribute('data-side', 'right');
+    expect(await shell.evaluate((el) => el.matches(':modal'))).toBe(false);
+    expect(before.x).toBeCloseTo((await native.boundingBox())!.width, 0);
+    const editor = native.locator('.cm-content');
+    await editor.press('End');
+    await page.keyboard.insertText(' Added while reading.');
+    await expect(editor).toContainText('Added while reading.');
+    const resize = async (offset: number) => {
+        const handle = (await grip.boundingBox())!;
+        await page.mouse.move(handle.x + 3, handle.y + 100);
+        await page.mouse.down();
+        await page.mouse.move(handle.x + 3 + offset, handle.y + 100, { steps: 5 });
+        await page.mouse.up();
+    };
+    await resize(120);
+    await expect
+        .poll(async () => (await shell.boundingBox())!.width)
+        .toBeCloseTo(before.width - 120, 0);
+    await button(r, 'More').click();
+    await button(r, 'Swap sides').click();
+    await expect(shell).toHaveAttribute('data-side', 'left');
+    expect((await shell.boundingBox())!.x).toBe(0);
+    expect((await native.boundingBox())!.x).toBeCloseTo(before.width - 120, 0);
+    await button(r, 'Expand reader').click();
+    await expect.poll(() => shell.evaluate((el) => el.matches(':modal'))).toBe(true);
+    await expect(button(r, 'Restore window')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect.poll(() => shell.evaluate((el) => el.matches(':modal'))).toBe(false);
+    await expect(editor).toContainText('Added while reading.');
+    await page.setViewportSize({ width: 620, height: 840 });
+    await expect(grip).toHaveAttribute('aria-orientation', 'horizontal');
+    await expect.poll(async () => (await shell.boundingBox())!.width).toBe(620);
+    await expect(shell).toHaveAttribute('data-side', 'top');
+    expect((await native.boundingBox())!.y).toBeCloseTo((await shell.boundingBox())!.height, 0);
+    await button(r, 'More').click();
+    await button(r, 'Swap sides').click();
+    await expect(shell).toHaveAttribute('data-side', 'bottom');
+    expect((await shell.boundingBox())!.y).toBeCloseTo((await native.boundingBox())!.height, 0);
+    expect((await shell.boundingBox())!.height).toBeGreaterThan(230);
+    await button(r, 'More').click();
+    await button(r, 'Swap sides').click();
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await expect
+        .poll(async () => (await shell.boundingBox())!.width)
+        .toBeCloseTo(before.width - 120, 0);
+    await button(r, 'Back to Inkdrop').click();
+    await expect(shell).toHaveCount(0);
+    expect((await native.boundingBox())!.width).toBe(1366);
+    await page.locator('.paper-reading-button').click();
+    await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+    await expect(shell).toHaveAttribute('data-side', 'left');
+    await expect
+        .poll(async () => (await shell.boundingBox())!.width)
+        .toBeCloseTo(before.width - 120, 0);
+    await grip.dblclick();
+    await expect.poll(async () => (await shell.boundingBox())!.width).toBeCloseTo(before.width, 0);
+});
+
+test('Docked Add note saves to Papers without changing the native editor, and current-note inserts are explicit and undoable', async ({
+    page,
+}) => {
+    const r = await open(page, true, true);
+    const native = page.locator('.editor-layout .cm-content');
+    await native.press('Home');
+    for (let i = 0; i < 14; ++i) await page.keyboard.press('ArrowRight');
+    await select(page, r);
+    await button(r, 'Add note').click();
+    await expect(r.getByRole('status')).toContainText('Saved to paper note');
+    const body = await page.evaluate(() => Object.values(window.fixture.db)[0]);
+    expect(body.body).toContain(sentence);
+    expect(body.bookId).toBe('book:3');
+    await expect(native).toHaveText('First thought. Last thought.');
+    await expect(r.locator('aside')).toBeHidden();
+    await button(r, 'Open').click();
+    expect(await page.evaluate(() => window.fixture.opened)).toBe(body._id);
+    await expect(r.locator('.pdf-area')).toBeVisible();
+    await select(page, r, privateText);
+    await button(r, 'Note destination').click();
+    await r.getByRole('button', { name: /Current note Append to Research ideas/ }).click();
+    await expect(native).toContainText(privateText);
+    const inserted = await page.evaluate(() => window.fixture.editing!.body);
+    expect(inserted).toMatch(
+        /^First thought\. Last thought\.\n\n> \[p\. 1\]\(#paper-.*\) The confidential appendix must remain local\.\n\n$/,
+    );
+    expect(await page.evaluate(() => Object.values(window.fixture.db)[0].body)).toBe(body.body);
+    await expect(r.locator('.pdf-area')).toBeFocused();
+    await page.keyboard.press('h');
+    await expect(button(r, 'Turn off highlighter')).toBeVisible();
+    await page.keyboard.press('h');
+    await expect(r.getByRole('status')).toContainText('Research ideas');
+    await button(r, 'Undo').click();
+    await expect(native).toHaveText('First thought. Last thought.');
+    await expect(r.locator('.pdf-area')).toBeFocused();
+    await goTo(page, r, 2);
+    await page
+        .locator('#citation')
+        .evaluate((a, href) => a.setAttribute('href', href), body.body.match(/#paper-[\da-f-]+/)![0]);
+    await page.locator('#citation').click();
+    await expect(r.getByLabel('Go to page')).toHaveValue('1');
+    await expect(page.locator('#paper-reading')).toHaveCount(1);
+});
+
+test('An outdated or unavailable current note never receives a quote', async ({ page }) => {
+    const r = await open(page, true, true);
+    await select(page, r);
+    await button(r, 'Note destination').click();
+    await page.locator('.editor-layout .cm-content').click();
+    await expect(r.locator('.quote-choices')).toHaveCount(0);
+    await button(r, 'Note destination').click();
+    await page.evaluate(() => (window.fixture.editing!._id = 'note:new'));
+    await r.getByRole('button', { name: /Current note/ }).click();
+    await expect(r.getByRole('alert')).toContainText('note changed');
+    await expect(page.locator('.editor-layout .cm-content')).toHaveText('First thought. Last thought.');
+    await button(r, 'Dismiss error').click();
+    await page.evaluate(() => (window.fixture.editing = undefined));
+    await select(page, r);
+    await button(r, 'Note destination').click();
+    await expect(r.getByRole('button', { name: /Current note/ })).toBeDisabled();
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+});
+
+test('Fit text centers the current page text, Ctrl-wheel holds the pointer and Fit width resets the view', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 1024, height: 850 });
+    const r = await open(page, true, true);
+    const pdf = r.locator('.pdf-area');
+    const surface = r.locator('.page').first();
+    await surface.locator('.textLayer').evaluate((el) => {
+        const tag = document.createElement('span');
+        tag.className = 'markedContent';
+        tag.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;overflow:hidden';
+        tag.textContent = 'tag';
+        el.append(tag);
+    });
+    const view = (await pdf.boundingBox())!;
+    const zoom = r.locator('.zoom');
+    await zoom.click();
+    await button(r, 'Fit text').click();
+    await expect.poll(() => pdf.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    const first = r.getByText(sentence, { exact: true }).first();
+    const box = (await first.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(view.x + 5);
+    expect(box.x + box.width).toBeLessThanOrEqual(view.x + view.width);
+    const x = box.x + box.width * 0.6,
+        y = box.y + box.height / 2;
+    const normalized = async () => {
+        const rect = (await surface.boundingBox())!;
+        return [(x - rect.x) / rect.width, (y - rect.y) / rect.height];
+    };
+    const prev = await normalized();
+    const original = await zoom.innerText();
+    await page.setViewportSize({ width: 880, height: 850 });
+    await expect(zoom).not.toHaveText(original);
+    await page.setViewportSize({ width: 1024, height: 850 });
+    await expect(zoom).toHaveText(original);
+    await page.mouse.move(x, y);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -90);
+    await page.keyboard.up('Control');
+    await expect(zoom).not.toHaveText(original);
+    const next = await normalized();
+    expect(Math.abs(prev[0] - next[0])).toBeLessThan(0.003);
+    expect(Math.abs(prev[1] - next[1])).toBeLessThan(0.003);
+    await zoom.click();
+    await button(r, 'Fit width').click();
+    await expect.poll(() => pdf.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await goTo(page, r, 4);
+    await zoom.click();
+    await button(r, 'Fit text').click();
+    await expect(r.getByRole('status')).toHaveText('No selectable text on this page.');
+});
+
+test('Docked quotes use the linked editor buffer without overwriting an unsaved idea', async ({
+    page,
+}) => {
+    const r = await open(page, true, true);
+    const native = page.locator('.editor-layout .cm-content');
+    await select(page, r);
+    await button(r, 'Add note').click();
+    await expect(r.getByRole('status')).toContainText('Saved to paper note');
+    const before = await page.evaluate(() => {
+        const note = Object.values(window.fixture.db)[0];
+        window.fixture.editing = { ...note };
+        return note.body;
+    });
+    await native.fill(before + 'Unsaved idea.');
+    await native.press('Control+End');
+    await select(page, r, privateText);
+    await button(r, 'Add note').click();
+    await expect(r.getByRole('status')).toContainText('A quiet reading test');
+    await expect(r.locator('.pdf-area')).toBeFocused();
+    await button(r, 'Go to note').click();
+    await expect(native).toBeFocused();
+    await expect(native).toContainText('Unsaved idea.');
+    await expect(native).toContainText(privateText);
+    expect(await page.evaluate(() => Object.values(window.fixture.db)[0].body)).toBe(before);
+    await page.keyboard.insertText('Detail');
+    await page.keyboard.press('Control+z');
+    await expect(native).not.toContainText('Detail');
+    await expect(native).toContainText(privateText);
+    await page.evaluate(() => {
+        const f = window.fixture;
+        const note = f.db[f.editing!._id];
+        note.body = f.editing!.body;
+        f.notify(note._id);
+    });
+    await button(r, 'Show notes').click();
+    await expect(r.locator('.cm-content')).toContainText('Unsaved idea.');
+    await expect(r.locator('.cm-content')).toContainText(privateText);
+});
+
+test('Small dock controls remain clickable and leave room for the scrollbar on either side', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 920, height: 810 });
+    const r = await open(page, true, true);
+    await button(r, 'More').click();
+    await button(r, 'Swap sides').click();
+    const grip = page.getByRole('separator', { name: 'Resize paper' });
+    const handle = (await grip.boundingBox())!;
+    await page.mouse.move(handle.x + 2, handle.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(handle.x - 310, handle.y + 55, { steps: 4 });
+    await page.mouse.up();
+    const frame = page.locator('#paper-reading iframe');
+    const rect = (await frame.boundingBox())!;
+    expect(rect.width).toBeLessThan(360);
+    expect(rect.x + rect.width).toBeLessThanOrEqual((await grip.boundingBox())!.x);
+    const fits = () =>
+        r.locator('.topbar').evaluate((el) =>
+            Array.from(el.querySelectorAll('button'))
+                .filter((btn) => btn.offsetWidth)
+                .every((btn) => {
+                    const box = btn.getBoundingClientRect();
+                    return (
+                        box.left >= 0 &&
+                        box.right <= innerWidth &&
+                        btn.contains(
+                            document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
+                        )
+                    );
+                }),
+        );
+    await expect.poll(fits).toBe(true);
+    await button(r, 'Highlighter').click();
+    await expect.poll(fits).toBe(true);
+    await button(r, 'Turn off highlighter').click();
+    await button(r, 'More').click();
+    await button(r, 'Hand tool').click();
+    await expect.poll(fits).toBe(true);
+    await button(r, 'Turn off hand tool').click();
+    await select(page, r);
+    const bar = (await r.locator('.selection-bar').boundingBox())!;
+    expect(bar.x).toBeGreaterThan(rect.x);
+    expect(bar.x + bar.width).toBeLessThan(rect.x + rect.width);
+    await button(r, 'Note destination').click();
+    await expect(r.getByText(/Papers · Default/)).toBeVisible();
+    await expect(
+        r.getByRole('button', { name: /Current note Append to Research ideas/ }),
+    ).toBeEnabled();
+});
+
+test('A draft that followed native edits appends quotes after the updated text', async ({ page }) => {
+    const r = await open(page, true, true);
+    await select(page, r);
+    await button(r, 'Add note').click();
+    await expect(r.getByRole('status')).toContainText('Saved to paper note');
+    const edited = await page.evaluate(() => {
+        const f = window.fixture;
+        const note = Object.values(f.db)[0];
+        note.body = 'An idea that I just added in my original notebook. '.repeat(5) + note.body;
+        note._rev = 'new';
+        f.notify(note._id);
+        return note.body;
+    });
+    await expect(r.locator('.cm-content')).toContainText('An idea that I just added');
+    await select(page, r, privateText);
+    await button(r, 'Add note').click();
+    await expect
+        .poll(() => page.evaluate(() => Object.values(window.fixture.db)[0].body))
+        .toContain(privateText);
+    expect(
+        (await page.evaluate(() => Object.values(window.fixture.db)[0].body)).startsWith(edited),
+    ).toBe(true);
+});
+
+test('An expanded reader adds to the visible paper draft, never to a hidden native buffer', async ({
+    page,
+}) => {
+    const r = await open(page, true, true);
+    await select(page, r);
+    await button(r, 'Add note').click();
+    await expect(r.getByRole('status')).toContainText('Saved to paper note');
+    const before = await page.evaluate(() => {
+        const note = Object.values(window.fixture.db)[0];
+        window.fixture.editing = { ...note };
+        return note.body;
+    });
+    const editor = page.locator('.editor-layout .cm-content');
+    await editor.fill(before);
+    await button(r, 'Expand reader').click();
+    await select(page, r, privateText);
+    await button(r, 'Add note').click();
+    await expect(r.locator('.cm-content')).toBeVisible();
+    await expect(r.locator('.cm-content')).toContainText(privateText);
+    await expect(editor).not.toContainText(privateText);
+});
+
+test('Undo for a current-note quote cannot undo a later edit', async ({ page }) => {
+    const r = await open(page, true, true);
+    await select(page, r);
+    await button(r, 'Note destination').click();
+    await r.getByRole('button', { name: /Current note/ }).click();
+    const native = page.locator('.editor-layout .cm-content');
+    await native.press('Control+End');
+    await page.keyboard.insertText('Written after the quote.');
+    await button(r, 'Undo').click();
+    await expect(r.getByRole('status')).toContainText('Note changed');
+    await expect(native).toContainText(sentence);
+    await expect(native).toContainText('Written after the quote.');
+});
+
+test('Middle drag on a PDF link pans without opening it or replacing the active highlighter', async ({
+    page,
+}) => {
+    const r = await open(page, true, true);
+    await r.locator('.zoom').click();
+    await button(r, '200%').click();
+    await button(r, 'Highlighter').click();
+    const surface = r.locator('.page').first();
+    await surface.evaluate((el) => {
+        const a = document.createElement('a');
+        a.style.cssText =
+            'position:absolute;left:300px;top:350px;z-index:20;width:120px;height:40px;pointer-events:auto';
+        a.textContent = 'Test PDF link';
+        a.href = 'https://example.invalid/demo';
+        el.append(a);
+    });
+    const link = r.getByText('Test PDF link');
+    const rect = (await link.boundingBox())!;
+    const tabs = page.context().pages().length;
+    await page.mouse.move(rect.x + 20, rect.y + 16);
+    await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(rect.x - 80, rect.y - 64, { steps: 6 });
+    await page.mouse.up({ button: 'middle' });
+    await expect
+        .poll(() => r.locator('.pdf-area').evaluate((e) => [e.scrollLeft, e.scrollTop]))
+        .toEqual([100, 80]);
+    await expect(button(r, 'Turn off highlighter')).toBeVisible();
+    await expect(r.locator('.selection-bar')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.url)).toBeUndefined();
+    expect(page.context().pages()).toHaveLength(tabs);
+    await button(r, 'Turn off highlighter').click();
+    await link.click();
+    expect(await page.evaluate(() => window.fixture.url)).toBe('https://example.invalid/demo');
 });

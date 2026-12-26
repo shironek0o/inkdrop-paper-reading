@@ -1,6 +1,7 @@
 import type { IInkdropPlugin, PluginEnvironment } from '@inkdropapp/types';
 import { createElement as h } from 'react';
-import { inkdrop } from './inkdrop.ts';
+import { inkdrop, noteEditor } from './inkdrop.ts';
+import { registerDock } from './dock.ts';
 import { assistant } from './ai.ts';
 import { parseAnchor, type Jump } from './model.ts';
 
@@ -73,6 +74,8 @@ function registerButtons(env: PluginEnvironment) {
 function register(env: PluginEnvironment) {
     let shell: HTMLDialogElement | undefined;
     let frame: HTMLIFrameElement | undefined;
+    const layout = registerDock(env);
+    let dock: ReturnType<typeof layout.mount>;
     const local = assistant(env);
     const full = assistant(env);
     function clearCache() {
@@ -83,6 +86,8 @@ function register(env: PluginEnvironment) {
         local.cancel();
         full.cancel();
         clearCache();
+        dock?.dispose();
+        dock = undefined;
         shell?.close();
         shell?.remove();
         shell = frame = undefined;
@@ -100,6 +105,7 @@ function register(env: PluginEnvironment) {
     }
     async function toggle(jump?: Jump) {
         if (shell) {
+            if (jump) return frame?.contentWindow?.jumpReader?.(jump);
             const requestClose = frame?.contentWindow?.closeReader;
             if (requestClose) await requestClose();
             else close();
@@ -126,6 +132,7 @@ function register(env: PluginEnvironment) {
                         jump,
                         close,
                         setMode,
+                        dock: dock && { move: dock.move, ...noteEditor(env) },
                         assistant: local,
                         full,
                         clearCache,
@@ -141,7 +148,9 @@ function register(env: PluginEnvironment) {
             dialog.append(iframe);
             dialog.addEventListener('cancel', (e) => e.preventDefault());
             document.body.append(dialog);
-            dialog.showModal();
+            dock = layout.mount(dialog);
+            if (dock) dialog.show();
+            else dialog.showModal();
         } catch (error) {
             console.error('paper-reading', error);
             failed();
@@ -177,10 +186,11 @@ function register(env: PluginEnvironment) {
         changes.dispose();
         command.dispose();
         menu.dispose();
-        removeButtons();
         document.removeEventListener('click', onLink, true);
         if (frame?.contentWindow?.closeReader) await frame.contentWindow.closeReader();
         else close();
+        removeButtons();
+        layout.dispose();
     };
 }
 

@@ -1,8 +1,8 @@
 # Paper Reading for Inkdrop
 
-Read a PDF in its original layout, highlight a sentence and write a Markdown note beside it. A page link takes you back to the passage that prompted the note. You can also translate a selection into Traditional Chinese without leaving the page.
+Read a PDF beside the Inkdrop note you already have open. Drag the page with the middle mouse button, select text with the left button and translate just the passage you need into Traditional Chinese.
 
-![A two-column PDF with a highlight and the corresponding Markdown note in dark mode](docs/reading.png)
+![A PDF docked on the right of a sample Inkdrop editor](docs/dock.png)
 
 ## Install
 
@@ -26,20 +26,32 @@ Click **Papers** below **Templates** in the sidebar or the folded document icon 
 
 If only the shortcut works after an update, save your work and choose **Quit** in Inkdrop, then reopen it. Closing the window can leave the previous plugin version running in the background.
 
-Click **Choose PDF** or drop a PDF into the window.
+Click **Choose PDF** or drop a PDF into the [reading pane](docs/welcome.png). Your current note stays editable. The PDF starts on the right. The reader remembers the last paper and reading position. Opening it from a linked note brings up that paper.
 
-![Open a paper dialog with the settings gear in the top right](docs/welcome.png)
+- Drag the divider to resize the panes. Double-click it to reset the split. **More → Swap sides** moves the PDF to the other side. The reader remembers your preference. With less than 760 px available for the two panes, they stack vertically.
+- Click the paper title or document icon to switch papers. Click **×** to close the reader. The welcome screen also closes with **Esc**.
+- **Expand reader** gives the PDF the whole window. **Restore window** returns to the split. **More → Focus mode** hides the toolbar until the pointer reaches the top edge.
+- **Show notes** opens the optional [paper draft and highlights](docs/reading.png). In a [narrow pane](docs/narrow.png), the draft moves below the PDF. You can resize it separately.
 
-- Click **×** in the top right to return to Inkdrop. On the welcome screen you can also press **Esc** or click outside the window.
-- The reader remembers your place. Open it from a linked Inkdrop note to return to that paper. Click the paper title to switch papers or open a new PDF.
-- Use **Expand reader** for more room, or **More → Focus mode** to hide the toolbar. Move the pointer to the top to reveal it. **Exit focus** and **×** stay available.
-- Click **Show notes** to write alongside the paper. Drag the divider to resize the notes. In a [narrow window](docs/narrow.png), the notes move below the PDF. The reader fits the page to the available width if needed and restores your zoom when you hide the notes. You can still zoom in while taking notes.
+If an Inkdrop layout has no editor slot, the reader opens in a separate dialog.
+
+### Move around a magnified page
+
+Hold the **middle mouse button** and drag in any direction. Release to resume selecting or highlighting. Without a middle button, choose **More → Hand tool**, drag with the left button and click the active hand icon to return to selection.
+
+Use **Ctrl + mouse wheel** to zoom around the pointer. Click the zoom percentage and choose **Fit text** to center the text on the current page. The measured column width adapts as you drag the divider. Wider figures or margins on other pages may extend beyond the pane. **Fit width** restores the full page width and works with scanned pages too.
 
 ## Highlight and write
 
 Select text and pick a color. For several passages, turn on the highlighter in the toolbar. Click an existing highlight to change its color, remove it or add a note.
 
-**Add note** highlights the selection and inserts a quotation with a page link at the cursor. Click the page link to revisit the source, then use the return arrow to continue reading. The **Highlights** tab can add the remaining quotes in reading order.
+**Add note** highlights the selection and saves a quote to the paper's own note. While docked, the paper note can stay closed. Click **Open** in the confirmation or choose **More → Open paper note** to edit the saved note in Inkdrop.
+
+To quote in your current note just once, select the passage and click the **arrow beside Add note → Current note**. Check the [destination name](docs/destination.png) before you click. The quote goes at the end of that note, keeping the existing text and cursor in place. The next **Add note** still goes to the paper note. The current note must be open in an editable, private Markdown editor.
+
+After you add a quote to the open Inkdrop editor, keyboard focus stays in the PDF. Use **Undo** in the confirmation to remove that quote or **Go to note** to start writing below it. After further edits, use Inkdrop's own undo history. When you explicitly open the built-in draft using **Show notes**, **Add note** inserts at the draft cursor and focuses that editor.
+
+Each quote includes a page link. Click it in Inkdrop's preview or the paper draft to jump back to the passage. Use the return arrow to continue reading. The **Highlights** tab can add the remaining quotes to the paper draft in reading order.
 
 For a chart, equation or scanned page, choose **More → Mark a figure or equation** and draw a rectangle. The link records the location. It does not capture an image or perform OCR.
 
@@ -79,7 +91,7 @@ Click a translated paragraph to jump to its approximate source. **Follow PDF** i
 
 ## Keep notes in Inkdrop
 
-Start writing or click **Add note**. After a short pause, the reader creates one private Markdown note for the paper in the top-level **Papers** notebook. It creates the notebook on the first save if needed. Opening a PDF or highlighting a passage alone creates nothing in Inkdrop.
+Start writing in **Show notes** or click **Add note**. The reader creates one private Markdown note for the paper in the top-level **Papers** notebook. It creates the notebook on the first save if needed. Opening a PDF, highlighting a passage or appending a quote to another note leaves the Papers notebook untouched.
 
 ![Default notebook and automatic saving in the reader settings](docs/note-settings.png)
 
@@ -91,7 +103,7 @@ Click the **gear** in the notes footer or choose **More → Settings**. The gear
 
 Drafts and links from versions before 1.2 keep their manual workflow. To link a note you already have, open it in Inkdrop before opening the reader. Choose **Link current note…**, preview the contents and load or merge them into the local draft. A merge puts the existing text first. These links require **Review** before updating the Inkdrop note.
 
-If the Inkdrop copy changed, auto-save pauses. Click **Review** to [compare versions](docs/compare.png). You can save a new note or load the Inkdrop version. Loading it backs up your previous draft. Use **More → Export draft backup** to retrieve the latest backup, or undo the import in the editor. Undo keeps the restored draft local until you review it. An empty draft never automatically clears a linked note. The plugin blocks overwrites of public, trashed or conflicting notes and checks for unsaved edits.
+With auto-save on, the docked draft follows saved edits to the paper note as long as the draft has no pending changes. If both copies change, auto-save pauses. Click **Review** to [compare versions](docs/compare.png). You can save a new note or load the Inkdrop version. Loading it backs up your previous draft. Use **More → Export draft backup** to retrieve the latest backup, or undo the import in the editor. Undo keeps the restored draft local until you review it. An empty draft never automatically clears a linked note. The plugin blocks overwrites of public, trashed or conflicting notes and checks for unsaved edits.
 
 Moving a linked note to Trash or deleting it clears the saved text from the reader. If you have unsent changes, the reader keeps the draft locally until you choose **Save as new note**. Your PDF, reading position and highlights stay on this device.
 
@@ -136,4 +148,4 @@ npm run test:e2e
 
 The build bundles PDF.js, its worker, fonts and CodeMirror. No local web server is needed. The tests use generated PDFs, a test Inkdrop host and simulated translation responses. To test a signed-in provider with a fixed sample sentence, run `node scripts/check-providers.mjs agy` or substitute `codex`, `claude` or `local`.
 
-The screenshots show the built reader in a sample workspace with demonstration content. Claude Code Opus 5.6 contributed the folded paper icon and reviewed the light and dark layouts. Native window controls and draft recovery were tested in an isolated Inkdrop profile.
+The screenshots show the built reader in a sample workspace with demonstration content. Claude Code Opus 5.6 contributed the folded paper icon and reviewed the light and dark layouts. The dock, middle-button panning, quote insertion, Undo and draft recovery were checked in an isolated Inkdrop profile using sample text and the app's own editor components.
