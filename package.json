@@ -1,6 +1,6 @@
 {
     "name": "paper-reading",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": "Read and annotate PDFs alongside Markdown notes in Inkdrop. Translate selected text on demand.",
     "main": "./lib/index.js",
     "private": true,

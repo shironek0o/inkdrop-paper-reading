@@ -710,6 +710,8 @@ aside.closed {
         'liga' 0;
 }
 .editor .cm-placeholder {
+    /* A wrapped inline-block makes Chromium draw the caret across every hint line. */
+    display: inline;
     color: var(--muted);
     font:
         14px/1.8 'SF Pro Text',

@@ -184,6 +184,32 @@ test('Mouse-only reading, expand, restore and close preserve the page and draft'
     await expect(dialog).toHaveCount(0);
 });
 
+test('A wrapped hint keeps the empty note caret on the first line', async ({ page }) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.cm-content');
+    const hint = editor.locator('.cm-placeholder');
+    await expect(editor).toBeFocused();
+    const { lineHeight, firstBox } = await hint.evaluate((el) => ({
+        lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+        firstBox: el.getClientRects()[0].height,
+    }));
+    const box = (await hint.boundingBox())!;
+    expect(box.height).toBeGreaterThan(1.5 * lineHeight);
+    // Chromium sizes the native caret against the first box of the empty-line widget.
+    expect(firstBox).toBeLessThanOrEqual(lineHeight + 1);
+    for (const y of [box.y + 5, box.y + lineHeight + 5, box.y + box.height + 35]) {
+        await page.mouse.click(box.x + 8, y);
+        await page.keyboard.insertText('筆記');
+        await expect(editor).toHaveText('筆記');
+        await page.keyboard.press('Enter');
+        await expect(editor.locator('.cm-line')).toHaveCount(2);
+        await page.keyboard.press('Control+a');
+        await page.keyboard.press('Backspace');
+        await expect(hint).toBeVisible();
+    }
+});
+
 test('Opening notes at 170% fits the entire page and restores the reading position and zoom', async ({
     page,
 }) => {
