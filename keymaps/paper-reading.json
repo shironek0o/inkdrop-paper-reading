@@ -1,0 +1,6 @@
+{
+    "body": {
+        "ctrl-alt-p": "paper-reading:toggle",
+        "cmd-alt-p": "paper-reading:toggle"
+    }
+}

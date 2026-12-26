@@ -1,0 +1,68 @@
+#paper-reading {
+    --gap: 24px;
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    padding: 0;
+    width: min(480px, 100vw - 32px);
+    height: min(340px, 100vh - 32px);
+    max-width: none;
+    max-height: none;
+    box-sizing: border-box;
+    overflow: hidden;
+    border: none;
+    border-radius: 12px;
+    background: var(--page-background, Canvas);
+    box-shadow:
+        0 0 0 1px #8080803d,
+        0 22px 72px #0004,
+        0 4px 18px #0002;
+}
+#paper-reading,
+#paper-reading iframe {
+    /* Electron also hit-tests title bars behind a modal iframe. */
+    -webkit-app-region: no-drag;
+}
+#paper-reading::backdrop {
+    background: rgb(0 0 0 / 40%);
+}
+#paper-reading[data-mode='reader'] {
+    width: min(1440px, 100vw - 2 * var(--gap));
+    height: calc(100vh - 2 * var(--gap));
+}
+#paper-reading[data-mode='expanded'] {
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+}
+#paper-reading iframe {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+@media (max-width: 900px), (max-height: 600px) {
+    #paper-reading {
+        --gap: 8px;
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    @keyframes paper-reading-open {
+        from {
+            opacity: 0;
+            transform: translateY(5px) scale(0.97);
+        }
+    }
+    @keyframes paper-reading-grow {
+        from {
+            opacity: 0.6;
+            transform: scale(0.965);
+        }
+    }
+    #paper-reading[open] {
+        animation: paper-reading-open 180ms ease-out;
+    }
+    #paper-reading[data-mode='reader'] {
+        animation-name: paper-reading-grow;
+    }
+}

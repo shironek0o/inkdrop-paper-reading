@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="script-src 'self' 'unsafe-inline' blob: inkdrop-plugin:"
+        />
+        <title>Test plugin host</title>
+    </head>
+    <body>
+        <script>
+            window.module = { exports: {} };
+            window.require = (name) => {
+                if (name === 'react') return testReact;
+                throw new Error('Unexpected dependency ' + name);
+            };
+        </script>
+        <script src="../lib/index.js"></script>
+        <nav id="sidebar-menu"></nav>
+        <div id="editor-header"></div>
+        <a id="citation">Read citation</a>
+        <script>
+            // The plugin entry, iframe and PDF worker are real. Fake only the Inkdrop APIs.
+            const state = (window.fixture = {
+                db: {},
+                inputs: [],
+                files: [],
+                fail: false,
+                closed: 0,
+                copy: '',
+                error: '',
+                dialogs: [],
+                reply: '這是測試段落的譯文。',
+            });
+            const disposable = { dispose() {} };
+            const classes = {
+                AppHeaderButton: (props) => testReact.h('button', props),
+                SideBarMenuItem: ({ className, renderIcon, onClick, children }) =>
+                    testReact.h('button', { className, onClick }, renderIcon(), children),
+            };
+            const mount = (layout, ref, name) =>
+                testReact.render(testReact.h(classes[name]), document.getElementById(layout));
+            let toggle;
+            const env = {
+                isMainWindow: true,
+                userDataPath: '/test',
+                components: {
+                    classes,
+                    registerClass(component, name) {
+                        classes[name] = component;
+                    },
+                    deleteClass(component, name) {
+                        delete classes[name];
+                    },
+                },
+                layouts: {
+                    insertComponentToLayoutAfter: mount,
+                    insertComponentToLayoutBefore: mount,
+                    removeComponentFromLayout: (layout) =>
+                        testReact.render(null, document.getElementById(layout)),
+                },
+                commands: {
+                    add(_, name, command) {
+                        toggle = command.didDispatch;
+                        return disposable;
+                    },
+                    dispatch(_, name, detail) {
+                        if (name === 'paper-reading:toggle') return toggle();
+                        state.opened = detail.noteId;
+                    },
+                },
+                menu: { add: () => disposable },
+                packages: { getLoadedPackage: () => ({ path: 'test' }) },
+                notifications: {
+                    addError: (msg) => {
+                        state.error = msg;
+                        console.error(msg);
+                    },
+                },
+                themes: { getActiveThemes: () => [{ metadata: { themeAppearance: 'dark' } }] },
+                fs: {
+                    readFile: () => readReader(),
+                    mkdir: async () => {},
+                    exists: async () => true,
+                    writeFile: async (name, text) => state.files.push({ name, text }),
+                },
+                dialog: { showSaveDialog: async ({ defaultPath }) => ({ filePath: defaultPath }) },
+                clipboard: { writeText: (t) => (state.copy = t) },
+                appDelegate: { openExternal: (url) => (state.url = url) },
+                store: { getState: () => ({ editingNote: state.editing }) },
+                localDB: {
+                    books: {
+                        all: async () => [
+                            { _id: 'book:1', name: '研究' },
+                            { _id: 'book:2', parentBookId: 'book:1', name: '閱讀' },
+                        ],
+                    },
+                    notes: {
+                        get: async (id) => structuredClone(state.db[id]),
+                        createId: async () => 'note:' + (Object.keys(state.db).length + 1),
+                        put: async (note) => {
+                            if (note._rev !== state.db[note._id]?._rev) throw new Error('conflict');
+                            state.db[note._id] = { ...note, _rev: crypto.randomUUID() };
+                            return { ok: true, id: note._id };
+                        },
+                    },
+                },
+                childProcess: {
+                    start: async ({ program, args, cwd }) => {
+                        let result, listener, timeout;
+                        const exited = new Promise((resolve) => (result = resolve));
+                        return {
+                            exited,
+                            onStderr() {
+                                return disposable;
+                            },
+                            onStdout(fn) {
+                                listener = fn;
+                                return disposable;
+                            },
+                            async write(input) {
+                                state.inputs.push({ program, args, cwd, input });
+                            },
+                            async closeInput() {
+                                if (state.pauseOnRequest === state.inputs.length) return;
+                                timeout = setTimeout(() => {
+                                    const ok = !state.fail;
+                                    const reply = program.endsWith('agy')
+                                        ? JSON.stringify({
+                                              event: 'result',
+                                              result: { status: 'SUCCESS', response: state.reply },
+                                          }) + '\n'
+                                        : state.reply;
+                                    if (ok) listener(new TextEncoder().encode(reply));
+                                    result({ exitCode: ok ? 0 : 1 });
+                                }, 40);
+                            },
+                            async kill() {
+                                clearTimeout(timeout);
+                                state.closed++;
+                                result({ exitCode: null });
+                            },
+                        };
+                    },
+                },
+            };
+            window.module.exports.activate(env);
+        </script>
+    </body>
+</html>

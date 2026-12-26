@@ -1,0 +1,1402 @@
+import { render } from 'preact';
+import { setupDialog } from './window.ts';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import type { EditorView } from '@codemirror/view';
+import {
+    ArrowLeft,
+    ArrowUpRight,
+    Check,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    Copy,
+    Download,
+    Ellipsis,
+    FilePlus2,
+    Focus,
+    Highlighter,
+    Keyboard,
+    Languages,
+    Maximize2,
+    Minimize2,
+    Minus,
+    NotebookPen,
+    PanelRight,
+    PanelTopOpen,
+    Plus,
+    Redo2,
+    Scan,
+    Search,
+    Send,
+    Trash2,
+    Undo2,
+    X,
+} from 'lucide-preact';
+import {
+    anchor,
+    clamp,
+    colors,
+    exportMarkdown,
+    inReadingOrder,
+    newPaper,
+    ReaderError,
+    quote,
+    uncited,
+    type Color,
+    type Host,
+    type Jump,
+    type Location,
+    type Mark,
+    type Paper,
+    type Zoom,
+} from './model.ts';
+import { Draft, forget, library, pdfFile, savePaper } from './storage.ts';
+import { Reader, getTitle, loadPdf, release, type Matches } from './pdf.ts';
+import { readSelection, relative, type SelectionAt } from './selection.ts';
+import { createEditor, insert } from './editor.ts';
+import { Assistant, Float, preferredService } from './assistant.tsx';
+import {
+    Dots,
+    Empty,
+    FindBar,
+    IconButton,
+    LibraryMenu,
+    Marks,
+    MenuItem,
+    Modal,
+    Shortcuts,
+} from './ui.tsx';
+import { SendNote, type SyncAction } from './sync.tsx';
+import { ConfirmWhole, TranslationPanel } from './whole.tsx';
+import { translatePages, exportTranslation } from './translation.ts';
+import { services, type Service } from './ai.ts';
+import './style.css';
+
+type Menu = 'library' | 'zoom' | 'more' | 'find' | 'pen' | null;
+type Dialog = 'whole' | 'help' | 'send' | 'remove' | null;
+type Mode = 'read' | 'pen' | 'area';
+
+function App({ host }: { host: Host }) {
+    const scroller = useRef<HTMLDivElement>(null);
+    const input = useRef<HTMLInputElement>(null);
+    const note = useRef<HTMLDivElement>(null);
+    const pageInput = useRef<HTMLInputElement>(null);
+    const viewer = useRef<Reader>(null);
+    const pdf = useRef<PDFDocumentProxy>(null);
+    const editor = useRef<EditorView>(null);
+    const draft = useRef<Draft>(null);
+    const older = useRef<Mark[][]>([]),
+        newer = useRef<Mark[][]>([]);
+    const [papers, setPapers] = useState<Paper[]>([]);
+    const [busy, setBusy] = useState(true);
+    const [error, setError] = useState('');
+    const [menu, setMenu] = useState<Menu>(null);
+    const [dialog, setDialog] = useState<Dialog>(null);
+    const [removing, setRemoving] = useState<Paper | null>(null);
+    const [mode, setMode] = useState<Mode>('read');
+    const [color, setColor] = useState<Color>('yellow');
+    const [focus, setFocus] = useState(false);
+    const [expanded, setExpanded] = useState(false);
+    const [peek, setPeek] = useState(false);
+    const [page, setPage] = useState(1);
+    const [factor, setFactor] = useState(1);
+    const [matches, setMatches] = useState<Matches>({ current: 0, total: 0 });
+    const [selected, setSelected] = useState<SelectionAt | null>(null);
+    const [translating, setTranslating] = useState<'quick' | 'choose' | null>(null);
+    const [running, setRunning] = useState(0);
+    const fullJob = useRef<AbortController>(null);
+    const [drag, setDrag] = useState(false);
+    const [back, setBack] = useState<Location | null>(null);
+    const [toast, setToast] = useState('');
+    const timer = useRef(0);
+    const [, refresh] = useState(0);
+    const redraw = () => refresh((v) => v + 1);
+    const paper = draft.current?.paper;
+    const [showUndo, setShowUndo] = useState(false);
+    const [dark, setDark] = useState(localStorage.getItem('paper-reading.theme') || 'host');
+    const isDark = dark === 'host' ? host.dark : dark === 'dark';
+    const [viewportWidth, setViewportWidth] = useState(innerWidth);
+    const region = useRef<{ page: HTMLElement; x: number; y: number; preview: HTMLDivElement } | null>(
+        null,
+    );
+    const moving = useRef(false);
+    const closing = useRef(false);
+
+    useLayoutEffect(() => {
+        host.setMode(paper ? (expanded ? 'expanded' : 'reader') : 'welcome');
+    }, [paper, expanded]);
+
+    function message(text: string, undo = false) {
+        setToast(text);
+        setShowUndo(undo);
+        clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setToast(''), undo ? 3800 : 2300);
+    }
+    function closeSelection() {
+        setSelected(null);
+        setTranslating(null);
+        const node = getSelection()?.anchorNode;
+        if (node && scroller.current?.contains(node)) getSelection()?.removeAllRanges();
+    }
+    function showMenu(next: Menu = null) {
+        if (menu === 'find') viewer.current?.find('');
+        setMenu(next === menu ? null : next);
+    }
+    function panel(which: Paper['panel']) {
+        draft.current?.edit({ panel: which });
+        if (which === 'notes') requestAnimationFrame(() => editor.current?.focus());
+        else scroller.current?.focus({ preventScroll: true });
+    }
+    function showFocus() {
+        setFocus((s) => !s);
+        setPeek(false);
+        showMenu();
+        scroller.current?.focus({ preventScroll: true });
+    }
+    function toggleTool(next: Mode) {
+        setMode(mode === next ? 'read' : next);
+        showMenu();
+        closeSelection();
+        scroller.current?.focus({ preventScroll: true });
+    }
+    async function checkpoint() {
+        const current = draft.current;
+        if (!current) return true;
+        current.edit({ position: viewer.current!.where() }, false);
+        return current.flush();
+    }
+    async function close(noteId?: string) {
+        if (dialog || closing.current || (busy && paper)) return;
+        closing.current = true;
+        stopWhole();
+        if (!(await checkpoint())) {
+            closing.current = false;
+            return;
+        }
+        try {
+            viewer.current?.destroy();
+            if (pdf.current) await release(pdf.current);
+        } finally {
+            host.close(noteId);
+        }
+    }
+    function pick() {
+        showMenu();
+        input.current?.click();
+    }
+    async function open(source: Paper | File, jump?: Jump) {
+        showMenu();
+        closeSelection();
+        setError('');
+        stopWhole();
+        if (!(await checkpoint())) return;
+        setBusy(true);
+        let next: PDFDocumentProxy | undefined;
+        try {
+            const file = source instanceof File ? source : undefined;
+            if (file && !/\.pdf$/i.test(file.name)) throw new ReaderError('Choose a PDF file.');
+            const blob = source instanceof File ? source : await pdfFile(source.id);
+            if (!blob)
+                throw new ReaderError(
+                    'Local PDF missing. Open the original file again to restore your notes and highlights.',
+                );
+            const bytes = await blob.arrayBuffer();
+            if (!new TextDecoder().decode(bytes.slice(0, 1024)).includes('%PDF-'))
+                throw new ReaderError('This file is not a valid PDF. Check the file and try again.');
+            const id =
+                source instanceof File
+                    ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex()
+                    : source.id;
+            const saved = (await library()).find((p) => p.id === id);
+            // A Blob made from a File may still point at its path. Snapshot the
+            // bytes before PDF.js transfers their ArrayBuffer to its worker.
+            const snapshot = file ? new Blob([bytes], { type: 'application/pdf' }) : undefined;
+            next = await loadPdf(new Uint8Array(bytes));
+            const data = saved ?? newPaper(id, file!.name, await getTitle(next), next.numPages);
+            data.opened = Date.now();
+            data.version = await savePaper(data, snapshot);
+            const old = pdf.current;
+            pdf.current = next;
+            const active = new Draft(data, redraw);
+            draft.current = active;
+            older.current = [];
+            newer.current = [];
+            setPapers(await library());
+            setPage(data.position.page);
+            setMode('read');
+            setBack(null);
+            setToast('');
+            setSelected(null);
+            redraw();
+            await new Promise(requestAnimationFrame);
+            await viewer.current!.show(next, data);
+            if (old) void release(old);
+            if (jump) jumpTo(jump);
+            scroller.current?.focus({ preventScroll: true });
+        } catch (e) {
+            if (next && next !== pdf.current) void release(next);
+            console.error('paper-reading open', e);
+            const err = e as Error;
+            setError(
+                err.name === 'PasswordException'
+                    ? 'This PDF is password protected. Open an unlocked copy.'
+                    : err.name === 'QuotaExceededError'
+                      ? 'Free up some local storage and try again.'
+                      : err instanceof ReaderError
+                        ? err.message
+                        : 'Could not open this PDF. Check the file and try again.',
+            );
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    useLayoutEffect(() => {
+        const reader = (viewer.current = new Reader(scroller.current!, {
+            page: setPage,
+            scale: setFactor,
+            matches: setMatches,
+            error: setError,
+            external: host.external,
+            scroll: () => {
+                const current = draft.current;
+                if (current) current.edit({ position: reader.where() }, false);
+                setSelected(null);
+                setTranslating(null);
+            },
+        }));
+        void library()
+            .then((list) => {
+                setPapers(list);
+                if (host.jump) {
+                    const linked = list.find((p) => p.id.startsWith(host.jump!.paper));
+                    if (linked) return open(linked, host.jump);
+                    setError('This paper is not on this device. Open the original PDF.');
+                } else if (list.length) {
+                    const linked = host.fromNote && list.find((p) => p.link?.id === host.fromNote);
+                    return open(linked || list[0]);
+                }
+                setBusy(false);
+            })
+            .catch(() => {
+                setBusy(false);
+                setError('Cannot access local papers. Check storage in Inkdrop.');
+            });
+        function resize() {
+            setViewportWidth(innerWidth);
+            closeSelection();
+        }
+        window.addEventListener('resize', resize);
+        return () => {
+            reader.destroy();
+            window.removeEventListener('resize', resize);
+        };
+    }, []);
+
+    useLayoutEffect(() => {
+        viewer.current?.showSelection(selected);
+    }, [selected]);
+
+    useLayoutEffect(() => {
+        if (!paper || !note.current) return;
+        const current = draft.current!;
+        const view = (editor.current = createEditor(
+            note.current,
+            paper,
+            (body, cursor) => {
+                if (current === draft.current)
+                    current.edit({ body, cursor }, body !== current.paper.body);
+            },
+            jumpTo,
+        ));
+        return () => view.destroy();
+    }, [paper]);
+
+    useLayoutEffect(() => {
+        if (pageInput.current && pageInput.current !== document.activeElement)
+            pageInput.current.value = String(page);
+    }, [page, paper]);
+
+    function jumpTo(target: Jump) {
+        const current = draft.current?.paper;
+        if (!current || !current.id.startsWith(target.paper)) {
+            const linked = papers.find((p) => p.id.startsWith(target.paper));
+            if (linked) void open(linked, target);
+            else message('This quote belongs to a different paper.');
+            return;
+        }
+        jump(
+            target.page,
+            current.marks.find((m) => m.id === target.mark),
+        );
+    }
+    function jump(n: number, m?: Mark, y?: number) {
+        const reader = viewer.current!;
+        setBack(reader.where());
+        reader.go(n, m, y);
+        scroller.current?.focus({ preventScroll: true });
+    }
+    function previous() {
+        if (back) viewer.current!.restore(back);
+        setBack(null);
+    }
+    function zoom(value: Zoom) {
+        showMenu();
+        closeSelection();
+        draft.current?.edit({ zoom: value });
+        viewer.current?.setZoom(value);
+    }
+    function scale(delta: number) {
+        zoom(clamp(Math.round((factor + delta) * 10) / 10, 0.3, 4));
+    }
+    function change(marks: Mark[], history = true) {
+        const current = draft.current!;
+        if (history) {
+            older.current = [...older.current.slice(-49), current.paper.marks];
+            newer.current = [];
+        }
+        current.edit({ marks });
+        viewer.current?.paint(marks);
+    }
+    function undo(redo = false) {
+        const stack = redo ? newer : older;
+        const last = stack.current.pop();
+        if (!last) return;
+        (redo ? older : newer).current.push(draft.current!.paper.marks);
+        change(last, false);
+        closeSelection();
+        setToast('');
+    }
+    function highlight(sel: SelectionAt, c: Color = color) {
+        const data = draft.current!.paper;
+        const existing = data.marks.find(
+            (m) =>
+                m.id === sel.markId ||
+                (m.text === sel.text && JSON.stringify(m.fragments) === JSON.stringify(sel.fragments)),
+        );
+        if (existing) {
+            if (existing.color === c) return existing;
+            const updated = { ...existing, color: c };
+            change(data.marks.map((m) => (m === existing ? updated : m)));
+            return updated;
+        }
+        const mark = {
+            text: sel.text,
+            fragments: sel.fragments,
+            id: crypto.randomUUID().replaceAll('-', '').slice(0, 12),
+            color: c,
+        };
+        change([...data.marks, mark]);
+        return mark;
+    }
+    function apply(c: Color, sel = selected!) {
+        setColor(c);
+        highlight(sel, c);
+        closeSelection();
+    }
+    function removeMark() {
+        change(paper!.marks.filter((m) => m.id !== selected!.markId));
+        closeSelection();
+        message('Highlight removed', true);
+    }
+    function addMarks(marks: Mark[], extra = '') {
+        const current = draft.current!.paper;
+        const view = editor.current!;
+        const content = marks.map((m) => quote(current.id, m)).join('\n\n');
+        const index = marks.length === 1 ? current.body.indexOf(anchor(current.id, marks[0])) : -1;
+        panel('notes');
+        closeSelection();
+        if (index >= 0) {
+            const line = view.state.doc.lineAt(index);
+            const at =
+                line.number < view.state.doc.lines
+                    ? view.state.doc.line(line.number + 1).from
+                    : line.to;
+            view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+            if (extra) insert(view, extra);
+            else if (at === line.to)
+                view.dispatch({
+                    changes: { from: at, insert: '\n\n' },
+                    selection: { anchor: at + 2 },
+                    scrollIntoView: true,
+                });
+        } else insert(view, content + (extra ? '\n\n' + extra : ''));
+        requestAnimationFrame(() => {
+            view.dispatch({ scrollIntoView: true });
+            if (innerWidth <= 1000 && marks.length === 1) viewer.current?.reveal(marks[0]);
+        });
+    }
+    function cite(extra = '') {
+        if (!selected) return;
+        const m = paper!.marks.find((m) => m.id === selected.markId) ?? highlight(selected);
+        addMarks([m], extra);
+    }
+    function pointerDown(e: PointerEvent) {
+        if (e.button !== 0 || !paper || busy) return;
+        setMenu((prev) => (prev === 'find' ? prev : null));
+        closeSelection();
+        if (mode !== 'area') return;
+        const el = (e.target as Element).closest<HTMLElement>('.page');
+        if (!el) return;
+        e.preventDefault();
+        scroller.current!.setPointerCapture(e.pointerId);
+        const preview = document.createElement('div');
+        preview.className = 'area-preview';
+        el.append(preview);
+        region.current = { x: e.clientX, y: e.clientY, page: el, preview };
+    }
+    function pointerMove(e: PointerEvent) {
+        const area = region.current;
+        if (!area) return;
+        const r = area.page.getBoundingClientRect();
+        const x = clamp(e.clientX, r.left, r.right),
+            y = clamp(e.clientY, r.top, r.bottom);
+        Object.assign(area.preview.style, {
+            left: Math.min(x, area.x) - r.left + 'px',
+            top: Math.min(y, area.y) - r.top + 'px',
+            width: Math.abs(x - area.x) + 'px',
+            height: Math.abs(y - area.y) + 'px',
+        });
+    }
+    function pointerUp(e: PointerEvent) {
+        if (!paper || busy || e.button !== 0) return;
+        const { clientX: x, clientY: y } = e;
+        const area = region.current;
+        if (area) {
+            const bounds = area.preview.getBoundingClientRect();
+            area.preview.remove();
+            region.current = null;
+            setMode('read');
+            if (bounds.width < 5 || bounds.height < 5) return;
+            const box = relative(area.page.getBoundingClientRect(), bounds);
+            setSelected({
+                text: '',
+                fragments: [{ page: Number(area.page.dataset.pageNumber), boxes: [box] }],
+                bounds,
+            });
+            return;
+        }
+        setTimeout(() => {
+            const sel = readSelection(scroller.current!);
+            if (sel && mode === 'pen') apply(color, sel);
+            else if (sel) setSelected(sel);
+            else if (getSelection()?.isCollapsed) setSelected(viewer.current?.markAt(x, y) ?? null);
+        }, 0);
+    }
+    function stopWhole() {
+        fullJob.current?.abort();
+        fullJob.current = null;
+        host.full?.cancel();
+        setRunning(0);
+    }
+    async function startWhole(service: Service, retry?: number) {
+        if (fullJob.current) return;
+        const current = draft.current!;
+        const data =
+            current.paper.translation?.service === service
+                ? current.paper.translation
+                : { service, pages: {} };
+        const job = (fullJob.current = new AbortController());
+        setDialog(null);
+        current.edit({ translation: data, panel: 'translation' });
+        try {
+            await translatePages(
+                pdf.current!,
+                data,
+                host.full,
+                job.signal,
+                async (n) => {
+                    if (job.signal.aborted) return false;
+                    setRunning(n);
+                    current.edit({ translation: data });
+                    return current.flush();
+                },
+                retry,
+            );
+        } finally {
+            if (job === fullJob.current) {
+                fullJob.current = null;
+                setRunning(0);
+            }
+        }
+    }
+    async function exportWhole() {
+        if (!paper?.translation) return;
+        try {
+            if (await host.save(paper.title + ' - Traditional Chinese', exportTranslation(paper)))
+                message('Translation exported');
+        } catch {
+            setError('Could not export the translation. Try a different folder.');
+        }
+    }
+    async function exportNote(source = paper) {
+        if (!source) return;
+        showMenu();
+        try {
+            if (await host.save(source.title, exportMarkdown(source))) message('Markdown exported');
+        } catch {
+            setError('Could not export your notes. Try a different folder.');
+        }
+    }
+    async function removeCopy() {
+        if (!removing || busy) return;
+        setBusy(true);
+        const active = removing === paper;
+        try {
+            if (active) {
+                stopWhole();
+                if (!(await checkpoint())) return;
+            }
+            await forget(removing);
+            if (active) {
+                viewer.current!.clear();
+                const old = pdf.current;
+                draft.current = null;
+                pdf.current = null;
+                older.current = [];
+                newer.current = [];
+                setFocus(false);
+                setExpanded(false);
+                setBack(null);
+                setMode('read');
+                setToast('');
+                if (old) await release(old);
+            }
+            host.clearCache?.();
+            const updated = await library();
+            setPapers(updated);
+            if (active && updated.length) await open(updated[0]);
+        } catch (e) {
+            setError(
+                e instanceof ReaderError
+                    ? (e as Error).message
+                    : 'Could not remove the local copy. Try again.',
+            );
+        } finally {
+            setDialog(null);
+            setRemoving(null);
+            setBusy(false);
+        }
+    }
+    async function exportBackup() {
+        if (!paper?.backup) return;
+        showMenu();
+        try {
+            if (await host.save(paper.title + ' - Draft backup', paper.backup))
+                message('Backup exported');
+        } catch {
+            setError('Could not export the backup. Try a different folder.');
+        }
+    }
+    async function syncDone(id: string, body: string, action: SyncAction) {
+        const current = draft.current!;
+        if (action === 'connect') {
+            const local = current.paper.body;
+            const combined = local === body ? local : [body, local].filter(Boolean).join('\n\n');
+            panel('notes');
+            if (combined !== local) insert(editor.current!, combined, true);
+        }
+        if (action === 'load') {
+            if (current.paper.body) {
+                current.edit({ backup: current.paper.body });
+                if (!(await current.flush()))
+                    throw new ReaderError('Backup failed. Your draft is unchanged.');
+            }
+            panel('notes');
+            insert(editor.current!, body, true);
+        }
+        current.edit({ link: { id, body } });
+        setDialog(null);
+        if (await current.flush())
+            message(
+                action === 'connect'
+                    ? 'Saved locally. Inkdrop has not changed.'
+                    : action === 'load'
+                      ? 'Loaded from Inkdrop. Press Ctrl+Z to undo.'
+                      : 'Saved to Inkdrop',
+            );
+    }
+    function cancel() {
+        if (selected) closeSelection();
+        else if (menu) showMenu();
+        else if (mode !== 'read') {
+            region.current?.preview.remove();
+            region.current = null;
+            setMode('read');
+        } else if (editor.current?.hasFocus) scroller.current?.focus({ preventScroll: true });
+        else if (focus) setFocus(false);
+        else if (back) setBack(null);
+        else scroller.current?.focus({ preventScroll: true });
+    }
+    function pageNumber() {
+        const field = pageInput.current;
+        if (!field || !paper) return;
+        const n = Number(field.value);
+        if (Number.isInteger(n) && n >= 1 && n <= paper.pageCount) viewer.current!.go(n);
+        else {
+            field.value = String(page);
+            message(`Enter a page from 1 to ${paper.pageCount}.`);
+        }
+        field.blur();
+    }
+    function keydown(e: KeyboardEvent) {
+        if (e.isComposing || e.keyCode === 229 || dialog) return;
+        const key = e.key.toLowerCase(),
+            ctrl = e.ctrlKey || e.metaKey;
+        const editing = (e.target as Element)?.closest(
+            'input,textarea,select,[contenteditable="true"]',
+        );
+        if (key === 'escape') {
+            if (e.target === pageInput.current) pageInput.current!.value = String(page);
+            e.preventDefault();
+            if (!paper && !menu) void close();
+            else cancel();
+            return;
+        }
+        if (ctrl && e.altKey && key === 'p') {
+            e.preventDefault();
+            void close();
+            return;
+        }
+        if (busy) return;
+        if (ctrl && key === 'o') {
+            e.preventDefault();
+            pick();
+            return;
+        }
+        if (!paper) return;
+        if (ctrl && key === 's') {
+            e.preventDefault();
+            void checkpoint().then((ok) => {
+                if (ok) message('Saved locally');
+            });
+            return;
+        }
+        if (ctrl && key === 'f') {
+            e.preventDefault();
+            closeSelection();
+            setMenu('find');
+            requestAnimationFrame(() =>
+                document.querySelector<HTMLInputElement>('.find input')?.select(),
+            );
+            return;
+        }
+        if (editing || translating) return;
+        if (ctrl) {
+            if (key === 'p') showMenu('library');
+            else if (key === 'g') {
+                setPeek(true);
+                requestAnimationFrame(() => pageInput.current?.select());
+            } else if (key === '=' || key === '+') scale(0.1);
+            else if (key === '-') scale(-0.1);
+            else if (key === '0') zoom('auto');
+            else if (key === 'z') undo(e.shiftKey);
+            else if (key === 'y') undo(true);
+            else if (key === 'c' && selected?.text) host.copy(selected.text);
+            else return;
+        } else if (e.altKey && key === 'arrowleft') previous();
+        else if (e.altKey) return;
+        else if (key === 'h') selected ? apply(color) : toggleTool('pen');
+        else if (key === 'r') toggleTool('area');
+        else if (key === 'n') selected ? cite() : panel(paper.panel === 'notes' ? null : 'notes');
+        else if (key === 'f') showFocus();
+        else if (key === 't' && selected?.text) setTranslating(e.shiftKey ? 'choose' : 'quick');
+        else if (key === '?') setDialog('help');
+        else if (key === 'delete' && selected?.markId) removeMark();
+        else if (['1', '2', '3'].includes(key) && selected)
+            apply((Object.keys(colors) as Color[])[Number(key) - 1]);
+        else if (key === 'arrowright' || key === 'arrowleft')
+            viewer.current!.go(page + (key === 'arrowright' ? 1 : -1));
+        else return;
+        e.preventDefault();
+    }
+    useLayoutEffect(() => {
+        window.closeReader = () => close();
+        document.addEventListener('keydown', keydown);
+        function outside(e: PointerEvent) {
+            const target = e.target as Element;
+            if (!target.closest('.popover,.menu-host')) showMenu();
+            if (!target.closest('.float,.pdf-area')) closeSelection();
+        }
+        document.addEventListener('pointerdown', outside, true);
+        function wheel(e: WheelEvent) {
+            if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                scale(e.deltaY > 0 ? -0.1 : 0.1);
+            }
+        }
+        const container = scroller.current!;
+        container.addEventListener('wheel', wheel, { passive: false });
+        return () => {
+            document.removeEventListener('keydown', keydown);
+            document.removeEventListener('pointerdown', outside, true);
+            container.removeEventListener('wheel', wheel);
+        };
+    });
+
+    const narrow = viewportWidth <= 1000;
+    const panelWidth = clamp(
+        paper?.width ?? 340,
+        290,
+        Math.min(540, Math.max(290, viewportWidth * 0.44)),
+    );
+    const list = paper ? inReadingOrder(paper.marks) : [];
+    const rest = paper ? uncited(paper) : [];
+    const linked = paper?.link;
+    const occupied =
+        !!host.fromNote && papers.some((p) => p.id !== paper?.id && p.link?.id === host.fromNote);
+    const mayLink = host.fromNote && !occupied && !linked;
+    const failed = draft.current?.error;
+    const saving = draft.current?.saving;
+    const saveError = failed && (
+        <section
+            key="save-error"
+            onMouseDown={(e) => e.preventDefault()}
+            class={paper?.panel ? 'inline-error' : 'alert'}
+            role="alert"
+        >
+            <span>{failed}</span>
+            <button onClick={() => void draft.current!.flush()}>Retry</button>
+            <button onClick={() => void exportNote()}>Export notes</button>
+        </section>
+    );
+    return (
+        <main
+            data-theme={isDark ? 'dark' : 'light'}
+            class={`${focus ? 'focus' : ''} ${peek || menu || mode !== 'read' ? 'peek' : ''} ${mode}`}
+            onDragOver={(e) => {
+                if (e.dataTransfer?.types.includes('Files')) {
+                    e.preventDefault();
+                    setDrag(true);
+                }
+            }}
+            onDragLeave={(e) => {
+                if (!e.relatedTarget) setDrag(false);
+            }}
+            onDropCapture={(e) => {
+                if (!e.dataTransfer?.types.includes('Files')) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setDrag(false);
+                if (dialog || busy) return;
+                const files = e.dataTransfer?.files;
+                if (files?.length === 1) void open(files[0]);
+                else setError('Drop one PDF at a time.');
+            }}
+            onMouseMove={(e) => {
+                if (focus) {
+                    if (e.clientY < 46) setPeek(true);
+                    else if (e.clientY > 60) setPeek(false);
+                }
+            }}
+        >
+            <input
+                type="file"
+                hidden
+                accept=".pdf,application/pdf"
+                ref={input}
+                onChange={(e) => {
+                    const next = e.currentTarget.files?.[0];
+                    e.currentTarget.value = '';
+                    if (next) void open(next);
+                }}
+            />
+            <header class={paper ? 'topbar' : 'topbar welcome'}>
+                <div class="bar-left">
+                    {paper && (
+                        <div class="menu-host title-host">
+                            <button
+                                class="title"
+                                onClick={() => showMenu('library')}
+                                title={paper.title}
+                                aria-label="Recent papers"
+                                aria-expanded={menu === 'library'}
+                            >
+                                <span>{paper.title}</span>
+                                <ChevronDown size={14} />
+                            </button>
+                            {menu === 'library' && (
+                                <LibraryMenu
+                                    papers={papers.map((p) => (p.id === paper.id ? paper : p))}
+                                    current={paper.id}
+                                    choose={(p) => {
+                                        if (p.id === paper.id) showMenu();
+                                        else void open(p);
+                                    }}
+                                    open={pick}
+                                    remove={(p) => {
+                                        setRemoving(p);
+                                        setDialog('remove');
+                                        showMenu();
+                                    }}
+                                />
+                            )}
+                        </div>
+                    )}
+                </div>
+                {paper && (
+                    <>
+                        <div class="pager">
+                            <IconButton
+                                icon={ChevronLeft}
+                                label="Previous page"
+                                disabled={page <= 1}
+                                onClick={() => viewer.current!.go(page - 1)}
+                            />
+                            <div class="folio">
+                                <input
+                                    ref={pageInput}
+                                    type="text"
+                                    inputMode="numeric"
+                                    aria-label="Go to page"
+                                    title="Go to page  Ctrl G"
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onKeyDown={(e) => {
+                                        if (!e.isComposing && e.key === 'Enter') pageNumber();
+                                    }}
+                                    onBlur={(e) => (e.currentTarget.value = String(page))}
+                                />
+                                <span>/</span>
+                                {paper.pageCount}
+                            </div>
+                            <IconButton
+                                icon={ChevronRight}
+                                label="Next page"
+                                disabled={page >= paper.pageCount}
+                                onClick={() => viewer.current!.go(page + 1)}
+                            />
+                            <div class="menu-host zoom-host">
+                                <button class="zoom" title="Zoom" onClick={() => showMenu('zoom')}>
+                                    {Math.round(factor * 100)}%<ChevronDown size={13} />
+                                </button>
+                                {menu === 'zoom' && (
+                                    <div class="popover zoom-menu">
+                                        <div class="zoom-step">
+                                            <IconButton
+                                                icon={Minus}
+                                                label="Zoom out"
+                                                onClick={() => scale(-0.1)}
+                                            />
+                                            {Math.round(factor * 100)}%
+                                            <IconButton
+                                                icon={Plus}
+                                                label="Zoom in"
+                                                onClick={() => scale(0.1)}
+                                            />
+                                        </div>
+                                        {(
+                                            [
+                                                ['auto', 'Auto fit'],
+                                                ['width', 'Fit width'],
+                                                [1, '100%'],
+                                                [1.5, '150%'],
+                                                [2, '200%'],
+                                            ] as const
+                                        ).map(([z, label]) => (
+                                            <button key={z} class="menu-item" onClick={() => zoom(z)}>
+                                                {label}
+                                                {paper.zoom === z && <Check size={15} />}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                        <div class="bar-right">
+                            {mode === 'area' && (
+                                <button class="active" onClick={() => toggleTool('area')}>
+                                    <Scan />
+                                    Select area
+                                </button>
+                            )}
+                            <div class="menu-host">
+                                <IconButton
+                                    icon={Search}
+                                    label="Find in paper"
+                                    shortcut="Ctrl F"
+                                    active={menu === 'find'}
+                                    onClick={() => showMenu('find')}
+                                />
+                                {menu === 'find' && (
+                                    <FindBar
+                                        matches={matches}
+                                        reader={viewer.current!}
+                                        close={() => showMenu()}
+                                    />
+                                )}
+                            </div>
+                            <div class="menu-host pen-host">
+                                <IconButton
+                                    icon={Highlighter}
+                                    label={mode === 'pen' ? 'Turn off highlighter' : 'Highlighter'}
+                                    shortcut="H"
+                                    active={mode === 'pen'}
+                                    onClick={() => toggleTool('pen')}
+                                />
+                                {mode === 'pen' && (
+                                    <button
+                                        class="ink-color"
+                                        aria-label="Choose color"
+                                        onClick={() => showMenu('pen')}
+                                    >
+                                        <i class={color} />
+                                        <ChevronDown size={12} />
+                                    </button>
+                                )}
+                                {menu === 'pen' && (
+                                    <div class="popover nib">
+                                        <Dots
+                                            active={color}
+                                            choose={(c) => {
+                                                setColor(c);
+                                                showMenu();
+                                            }}
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                            <IconButton
+                                icon={PanelRight}
+                                label={paper.panel ? 'Hide notes' : 'Show notes'}
+                                shortcut="N"
+                                active={!!paper.panel}
+                                onClick={() => panel(paper.panel ? null : 'notes')}
+                            />
+                            <div class="menu-host">
+                                <IconButton
+                                    icon={Ellipsis}
+                                    label="More"
+                                    active={menu === 'more'}
+                                    onClick={() => showMenu('more')}
+                                />
+                                {menu === 'more' && (
+                                    <div class="popover more">
+                                        <MenuItem
+                                            icon={FilePlus2}
+                                            label="Open PDF"
+                                            shortcut="Ctrl O"
+                                            action={pick}
+                                        />
+                                        <MenuItem
+                                            icon={Focus}
+                                            label={focus ? 'Exit focus mode' : 'Focus mode'}
+                                            shortcut="F"
+                                            action={showFocus}
+                                        />
+                                        <MenuItem
+                                            icon={Scan}
+                                            label="Mark a figure or equation"
+                                            shortcut="R"
+                                            action={() => toggleTool('area')}
+                                        />
+                                        <MenuItem
+                                            icon={Undo2}
+                                            label="Undo highlight"
+                                            shortcut="Ctrl Z"
+                                            disabled={!older.current.length}
+                                            action={() => {
+                                                undo();
+                                                showMenu();
+                                            }}
+                                        />
+                                        <MenuItem
+                                            icon={Redo2}
+                                            label="Redo highlight"
+                                            shortcut="Ctrl Y"
+                                            disabled={!newer.current.length}
+                                            action={() => {
+                                                undo(true);
+                                                showMenu();
+                                            }}
+                                        />
+                                        <hr />
+                                        <MenuItem
+                                            icon={Languages}
+                                            label={
+                                                paper.translation
+                                                    ? 'View translation'
+                                                    : 'Translate entire paper…'
+                                            }
+                                            action={() => {
+                                                showMenu();
+                                                if (paper.translation) panel('translation');
+                                                else setDialog('whole');
+                                            }}
+                                        />
+                                        <MenuItem
+                                            icon={Download}
+                                            label="Export Markdown"
+                                            action={() => void exportNote()}
+                                        />
+                                        {paper.backup && (
+                                            <MenuItem
+                                                icon={Download}
+                                                label="Export draft backup"
+                                                action={() => void exportBackup()}
+                                            />
+                                        )}
+                                        <MenuItem
+                                            icon={Keyboard}
+                                            label="Keyboard shortcuts"
+                                            shortcut="?"
+                                            action={() => {
+                                                showMenu();
+                                                setDialog('help');
+                                            }}
+                                        />
+                                        <hr />
+                                        <small class="theme-heading">Appearance</small>
+                                        <div class="themes">
+                                            {[
+                                                ['host', 'Inkdrop'],
+                                                ['light', 'Light'],
+                                                ['dark', 'Dark'],
+                                            ].map(([k, label]) => (
+                                                <button
+                                                    key={k}
+                                                    aria-pressed={dark === k}
+                                                    onClick={() => {
+                                                        setDark(k);
+                                                        localStorage.setItem('paper-reading.theme', k);
+                                                    }}
+                                                >
+                                                    {label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </>
+                )}
+                <div class="window-controls">
+                    {focus && (
+                        <IconButton
+                            icon={PanelTopOpen}
+                            label="Exit focus"
+                            shortcut="F"
+                            onClick={showFocus}
+                        >
+                            <span>Exit focus</span>
+                        </IconButton>
+                    )}
+                    {paper && (
+                        <IconButton
+                            icon={expanded ? Minimize2 : Maximize2}
+                            label={expanded ? 'Restore window' : 'Expand reader'}
+                            onClick={() => setExpanded(!expanded)}
+                        />
+                    )}
+                    <IconButton
+                        icon={X}
+                        label="Back to Inkdrop"
+                        title="Close reader · Back to Inkdrop"
+                        onClick={() => void close()}
+                    />
+                </div>
+            </header>
+            <div class="workspace">
+                <section class="paper-space">
+                    <div
+                        class="pdf-area"
+                        tabIndex={0}
+                        ref={scroller}
+                        aria-label="Original PDF"
+                        onPointerDown={(e) => pointerDown(e as PointerEvent)}
+                        onPointerUp={(e) => pointerUp(e as PointerEvent)}
+                        onPointerMove={(e) => pointerMove(e as PointerEvent)}
+                        onPointerCancel={() => {
+                            region.current?.preview.remove();
+                            region.current = null;
+                        }}
+                    >
+                        <div class="pdfViewer" />
+                    </div>
+                    {!paper && <Empty open={pick} busy={busy} />}
+                    {back && (
+                        <button key={back.page + '-' + back.top} class="return" onClick={previous}>
+                            <ArrowLeft />
+                            Back to page {back.page}
+                        </button>
+                    )}
+                </section>
+                {paper && (
+                    <aside
+                        class={!paper.panel ? 'closed' : ''}
+                        style={{
+                            width: panelWidth + 'px',
+                            '--drawer-height': (paper.drawerHeight ?? 40) + '%',
+                        }}
+                    >
+                        <div
+                            class="resize"
+                            role="separator"
+                            aria-label="Resize notes"
+                            aria-orientation={narrow ? 'horizontal' : 'vertical'}
+                            onPointerDown={(e) => {
+                                moving.current = true;
+                                e.currentTarget.setPointerCapture(e.pointerId);
+                            }}
+                            onPointerUp={() => {
+                                moving.current = false;
+                            }}
+                            onPointerCancel={() => {
+                                moving.current = false;
+                            }}
+                            onPointerMove={(e) => {
+                                if (moving.current) {
+                                    draft.current!.edit(
+                                        narrow
+                                            ? {
+                                                  drawerHeight: clamp(
+                                                      (100 * (innerHeight - e.clientY)) /
+                                                          e.currentTarget.closest('.workspace')!
+                                                              .clientHeight,
+                                                      28,
+                                                      65,
+                                                  ),
+                                              }
+                                            : { width: clamp(innerWidth - e.clientX, 290, 540) },
+                                        false,
+                                    );
+                                    redraw();
+                                }
+                            }}
+                        />
+                        <div class="tabs">
+                            <button
+                                aria-pressed={paper.panel === 'notes'}
+                                onClick={() => panel('notes')}
+                            >
+                                Notes
+                            </button>
+                            <button
+                                aria-pressed={paper.panel === 'marks'}
+                                onClick={() => panel('marks')}
+                            >
+                                Highlights <small>{list.length}</small>
+                            </button>
+                            {paper.translation && (
+                                <button
+                                    aria-pressed={paper.panel === 'translation'}
+                                    onClick={() => panel('translation')}
+                                >
+                                    Translation
+                                </button>
+                            )}
+                            <span />
+                            {linked && (
+                                <IconButton
+                                    icon={ArrowUpRight}
+                                    label="Open note in Inkdrop"
+                                    onClick={() => void close(linked.id)}
+                                />
+                            )}
+                        </div>
+                        {paper.panel && saveError}
+                        <div
+                            key="note-editor"
+                            class="editor"
+                            hidden={paper.panel !== 'notes'}
+                            ref={note}
+                        />
+                        {paper.panel === 'marks' && (
+                            <Marks
+                                marks={list}
+                                go={(m) => jump(m.fragments[0].page, m)}
+                                add={(m) => addMarks([m])}
+                                all={rest.length ? () => addMarks(rest) : undefined}
+                            />
+                        )}
+                        {paper.panel === 'translation' && paper.translation ? (
+                            <TranslationPanel
+                                paper={paper}
+                                page={page}
+                                running={running}
+                                stop={stopWhole}
+                                start={(n) => void startWhole(paper.translation!.service, n)}
+                                change={() => setDialog('whole')}
+                                save={() => void exportWhole()}
+                                go={(n, y) => jump(n, undefined, y)}
+                                notes={() => panel('notes')}
+                            />
+                        ) : (
+                            <footer>
+                                <div class="save-status">
+                                    {!failed && <small>{saving ? 'Saving…' : 'Saved locally'}</small>}
+                                    {linked && (
+                                        <small>
+                                            {linked.body === paper.body
+                                                ? 'In Inkdrop'
+                                                : 'Update pending'}
+                                        </small>
+                                    )}
+                                </div>
+                                <button
+                                    disabled={!paper.body.trim() && !linked && !rest.length && !mayLink}
+                                    onClick={() => {
+                                        if (!paper.body.trim() && rest.length) addMarks(rest);
+                                        setToast('');
+                                        setDialog('send');
+                                    }}
+                                >
+                                    <Send />
+                                    {linked
+                                        ? 'Review changes'
+                                        : paper.body.trim()
+                                          ? 'Send to Inkdrop'
+                                          : rest.length
+                                            ? 'Quote and send'
+                                            : mayLink
+                                              ? 'Link current note…'
+                                              : 'Send to Inkdrop'}
+                                </button>
+                            </footer>
+                        )}
+                    </aside>
+                )}
+            </div>
+            {selected &&
+                paper &&
+                (translating ? (
+                    <Assistant
+                        choose={translating === 'choose'}
+                        host={host}
+                        selected={selected}
+                        add={cite}
+                        tell={message}
+                        close={closeSelection}
+                    />
+                ) : (
+                    <Float area={selected.bounds}>
+                        <Dots
+                            choose={apply}
+                            active={paper.marks.find((m) => m.id === selected.markId)?.color}
+                        />
+                        <span class="divider" />
+                        {selected.text && (
+                            <div class="translate-pair">
+                                <button
+                                    onClick={() => setTranslating('quick')}
+                                    title={
+                                        'Translate selection · ' +
+                                        services[preferredService() || 'agy'] +
+                                        '  T'
+                                    }
+                                >
+                                    <Languages />
+                                    Translate
+                                </button>
+                                <button
+                                    aria-label="Translation service"
+                                    title="Choose a service  Shift T"
+                                    onClick={() => setTranslating('choose')}
+                                >
+                                    <ChevronDown size={13} />
+                                </button>
+                            </div>
+                        )}
+                        <button onClick={() => cite()} title="Add note  N">
+                            <NotebookPen />
+                            Add note
+                        </button>
+                        {selected.text && (
+                            <IconButton
+                                icon={Copy}
+                                label="Copy selection"
+                                onClick={() => {
+                                    host.copy(selected.text);
+                                    closeSelection();
+                                    message('Selection copied');
+                                }}
+                            />
+                        )}
+                        {selected.markId && (
+                            <IconButton icon={Trash2} label="Remove highlight" onClick={removeMark} />
+                        )}
+                    </Float>
+                ))}
+            {drag && (
+                <div class="drop">
+                    <FilePlus2 />
+                    Drop PDF to open
+                </div>
+            )}
+            {busy && paper && <div class="pending">Opening…</div>}
+            {toast && !dialog && (
+                <div class="toast" role="status">
+                    {toast}
+                    {showUndo && <button onClick={() => undo()}>Undo</button>}
+                </div>
+            )}
+            {error && (
+                <div class="alert" role="alert">
+                    {error}
+                    <IconButton icon={X} label="Dismiss error" onClick={() => setError('')} />
+                </div>
+            )}
+            {!paper?.panel && saveError}
+            {dialog === 'whole' && paper && (
+                <ConfirmWhole
+                    paper={paper}
+                    close={() => setDialog(null)}
+                    start={(s) => void startWhole(s)}
+                />
+            )}
+            {dialog === 'help' && <Shortcuts close={() => setDialog(null)} />}
+            {dialog === 'send' && paper && (
+                <SendNote
+                    paper={paper}
+                    host={host}
+                    occupied={occupied}
+                    finish={syncDone}
+                    close={() => setDialog(null)}
+                />
+            )}
+            {dialog === 'remove' && removing && (
+                <Modal title="Remove local copy?" close={() => setDialog(null)}>
+                    <p class="note-title">{removing.title}</p>
+                    <p>
+                        This removes the local PDF, translation, highlights, drafts and backup. The
+                        original file and Inkdrop note will stay intact.
+                    </p>
+                    {removing.body && removing.link?.body !== removing.body && (
+                        <p class="warning">You will lose changes that have not been sent to Inkdrop.</p>
+                    )}
+                    <div class="actions">
+                        {(removing.marks.length > 0 ||
+                            (removing.body && removing.link?.body !== removing.body)) && (
+                            <button
+                                disabled={busy}
+                                class="text-button"
+                                onClick={() => void exportNote(removing)}
+                            >
+                                Export notes
+                            </button>
+                        )}
+                        <button data-default disabled={busy} onClick={() => setDialog(null)}>
+                            Cancel
+                        </button>
+                        <button class="danger" disabled={busy} onClick={() => void removeCopy()}>
+                            Remove copy
+                        </button>
+                    </div>
+                </Modal>
+            )}
+        </main>
+    );
+}
+
+window.launchReader = (host) => {
+    // Inkdrop can keep the 1.0 entry point in memory while loading the new reader from disk.
+    if (!host.setMode) {
+        const frame = window.frameElement!;
+        const dialog = frame.closest<HTMLDialogElement>('#paper-reading')!;
+        dialog.removeAttribute('style');
+        frame.setAttribute('title', 'Paper Reading');
+        host.setMode = setupDialog(dialog, () => void window.closeReader?.());
+    }
+    render(<App host={host} />, document.getElementById('app')!);
+};

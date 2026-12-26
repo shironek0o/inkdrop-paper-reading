@@ -1,0 +1,650 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { test, expect, type Page, type FrameLocator } from '@playwright/test';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { buildSync } from 'esbuild';
+
+declare global {
+    interface Window {
+        fixture: {
+            inputs: { program: string; input: string; args: string[] }[];
+            files: { name: string; text: string }[];
+            db: Record<
+                string,
+                {
+                    _id: string;
+                    body: string;
+                    _rev: string;
+                    title: string;
+                    bookId: string;
+                    share: string;
+                }
+            >;
+            editing?: { _id: string; body: string };
+            error: string;
+            copy: string;
+            closed: number;
+            pauseOnRequest?: number;
+            fail: boolean;
+            reply: string;
+        };
+    }
+}
+
+const sentence = 'Exactly these words need translating.';
+const privateText = 'The confidential appendix must remain local.';
+async function examplePdf(title = 'A quiet reading test') {
+    const pdf = await PDFDocument.create();
+    pdf.setTitle(title);
+    const font = await pdf.embedFont(StandardFonts.TimesRoman);
+    for (const [i, lines] of [
+        ['Abstract', sentence, privateText, 'The final sentence on the first page.'],
+        [
+            'Discussion',
+            'A different example on the second page.',
+            'The observation has a small effect.',
+        ],
+        ['Conclusion', 'The third page contains a summary.'],
+        [],
+    ].entries()) {
+        const page = pdf.addPage([612, 792]);
+        if (i === 3) page.drawRectangle({ x: 120, y: 400, width: 60, height: 50 });
+        lines.forEach((line, j) =>
+            page.drawText(line, { x: 70, y: 710 - j * 36, font, size: j === 0 ? 21 : 14 }),
+        );
+    }
+    return { name: title + '.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) };
+}
+const button = (r: FrameLocator, name: string) => r.getByRole('button', { name, exact: true });
+const testReact = buildSync({
+    entryPoints: ['preact'],
+    format: 'iife',
+    globalName: 'testReact',
+    bundle: true,
+    write: false,
+}).outputFiles[0].text;
+async function launch(page: Page) {
+    await page.addInitScript({ content: testReact + ';window.testReact = testReact;' });
+    await page.exposeFunction('readReader', () => readFile('lib/reader.html', 'utf8'));
+    await page.goto(pathToFileURL(resolve('tests/host.html')).href);
+    await page.locator('.paper-reading-button').click();
+    const r = page.frameLocator('#paper-reading iframe');
+    await expect(button(r, 'Choose PDF')).toBeEnabled();
+    return r;
+}
+async function open(page: Page) {
+    const r = await launch(page);
+    await r.locator('input[type=file]').setInputFiles(await examplePdf());
+    await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+    return r;
+}
+async function select(page: Page, r: FrameLocator, line = sentence) {
+    const bounds = (await r
+        .locator('.textLayer')
+        .getByText(line, { exact: true })
+        .first()
+        .boundingBox())!;
+    const y = bounds.y + bounds.height / 2;
+    await page.mouse.move(bounds.x + 0.4, y);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width - 0.5, y, { steps: 14 });
+    await page.mouse.up();
+    await expect(r.locator('.selection-bar')).toBeVisible();
+}
+async function goTo(page: Page, r: FrameLocator, n: number) {
+    const field = r.getByLabel('Go to page');
+    await page.keyboard.press('Control+g');
+    await expect(field).toBeFocused();
+    await field.fill(String(n));
+    await field.press('Enter');
+    await expect(field).toHaveValue(String(n));
+}
+test('The sidebar and toolbar open one small English dialog. X, Esc and the backdrop all return to Inkdrop', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 1270, height: 1386 });
+    const r = await launch(page);
+    const dialog = page.locator('#paper-reading');
+    const sidebar = page.getByRole('button', { name: 'Papers' });
+    const toolbar = page.getByRole('button', { name: 'Open Paper Reading' });
+    await expect(dialog).toHaveCSS('width', '480px');
+    await expect(dialog).toHaveCSS('height', '340px');
+    await expect(dialog).toHaveCSS('-webkit-app-region', 'no-drag');
+    await expect(dialog.locator('iframe')).toHaveCSS('-webkit-app-region', 'no-drag');
+    await expect(r.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(r.getByRole('heading', { name: 'Open a paper' })).toBeVisible();
+    await button(r, 'Back to Inkdrop').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(toolbar).toBeFocused();
+    await sidebar.click();
+    await expect(button(r, 'Choose PDF')).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(sidebar).toBeFocused();
+    await toolbar.click();
+    await expect(button(r, 'Choose PDF')).toBeEnabled();
+    await page.mouse.click(180, 150);
+    await expect(dialog).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(0);
+});
+
+test('Mouse-only reading, expand, restore and close preserve the page and draft', async ({ page }) => {
+    const r = await open(page);
+    const dialog = page.locator('#paper-reading');
+    await expect(dialog).toHaveCSS('width', '1318px');
+    await expect(dialog).toHaveCSS('height', '720px');
+    await page.mouse.click(8, 214);
+    await expect(dialog).toBeVisible();
+    await button(r, 'Next page').click();
+    await expect(r.getByLabel('Go to page')).toHaveValue('2');
+    await button(r, 'Show notes').click();
+    await r.locator('.cm-content').fill('One short note');
+    await button(r, 'Expand reader').click();
+    await expect(dialog).toHaveCSS('width', '1366px');
+    await button(r, 'Restore window').click();
+    await expect(dialog).toHaveCSS('width', '1318px');
+    await expect(r.getByLabel('Go to page')).toHaveValue('2');
+    await button(r, 'Expand reader').click();
+    await button(r, 'Back to Inkdrop').click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('button', { name: 'Papers' }).click();
+    await expect(r.getByLabel('Go to page')).toHaveValue('2');
+    await expect(r.locator('.cm-content')).toHaveText('One short note');
+    await expect(dialog).toHaveCSS('width', '1318px');
+    await button(r, 'More').click();
+    await button(r, 'Focus mode').click();
+    await page.mouse.move(705, 434);
+    await expect(button(r, 'Back to Inkdrop')).toBeVisible();
+    await expect(button(r, 'Exit focus')).toBeVisible();
+    await button(r, 'Exit focus').click();
+    await expect(button(r, 'Exit focus')).toHaveCount(0);
+    await button(r, 'Back to Inkdrop').hover();
+    await expect(button(r, 'Back to Inkdrop')).toHaveAttribute(
+        'title',
+        'Close reader · Back to Inkdrop',
+    );
+    await button(r, 'Back to Inkdrop').click();
+    await expect(dialog).toHaveCount(0);
+});
+
+test('Only an explicit selection goes to Gemini, and changing the service waits for consent', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await page.keyboard.press('t');
+    await page.keyboard.press('Shift+t');
+    const initialZoom = await r.locator('.zoom').innerText();
+    await expect(r.locator('.ai-card, .whole-head, dialog')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(0);
+    await select(page, r);
+    const selectedLine = (await r
+        .locator('.textLayer')
+        .getByText(sentence, { exact: true })
+        .boundingBox())!;
+    const bottom = selectedLine.y + selectedLine.height;
+    expect((await r.locator('.selection-bar').boundingBox())!.y).toBeGreaterThan(bottom);
+    await page.keyboard.press('t');
+    await expect(r.getByText(/only the selected text/)).toBeVisible();
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(0);
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toHaveText('這是測試段落的譯文。');
+    expect((await r.locator('.ai-card').boundingBox())!.y).toBeGreaterThan(bottom);
+    const first = await page.evaluate(() => window.fixture.inputs[0]);
+    expect(first.program).toBe('agy');
+    expect(first.args).toContain('gemini-4-neon-low');
+    expect(first.args.join(' ')).not.toContain(sentence);
+    expect(JSON.parse(first.input).message.content.split('選文：').at(-1)).toBe(sentence);
+    expect(first.input).not.toContain(privateText);
+    await r.locator('button.switch').click();
+    await r.locator('.providers button').filter({ hasText: 'Codex' }).click();
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(1);
+    await button(r, 'Translate again').click();
+    await expect(button(r, 'Add to notes')).toBeVisible();
+    expect(await page.evaluate(() => window.fixture.inputs[1].program)).toBe('codex');
+    await button(r, 'Add to notes').click();
+    await expect(r.locator('.cm-content')).toContainText('AI translation (Codex)');
+    await page.keyboard.press('Escape');
+    await button(r, 'Hide notes').click();
+    await expect(r.locator('.zoom')).toHaveText(initialZoom);
+    await select(page, r, privateText);
+    await page.keyboard.press('t');
+    await expect(r.locator('.reply')).toHaveText('這是測試段落的譯文。');
+    expect(await page.evaluate(() => window.fixture.inputs[2].program)).toBe('codex');
+});
+
+test('Opening, highlighting, typing and reopening keep the original position and note', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await select(page, r);
+    await page.keyboard.press('n');
+    await expect(r.locator('.cm-content')).toBeFocused();
+    await page.keyboard.insertText('## 讀者想法\n不要自動送出。');
+    await expect(r.locator('.editor')).toContainText('讀者想法');
+    await expect(r.locator('.mark.yellow')).toHaveCount(1);
+    const from = await r.locator('.mark').evaluate((el) => el.getBoundingClientRect().y);
+    await page.keyboard.press('Escape');
+    await goTo(page, r, 2);
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.locator('.paper-reading-button').click();
+    await expect(r.getByLabel('Go to page')).toHaveValue('2');
+    await expect(r.locator('.editor')).toContainText('不要自動送出');
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+    await r.locator('.page-label').click();
+    await expect(r.getByLabel('Go to page')).toHaveValue('1');
+    await expect(r.locator('.mark')).toBeInViewport();
+    await button(r, 'Back to page 2').click();
+    await expect(r.getByLabel('Go to page')).toHaveValue('2');
+    await goTo(page, r, 1);
+    await expect
+        .poll(() =>
+            r.locator('.mark').evaluate((el, y) => Math.abs(el.getBoundingClientRect().y - y), from),
+        )
+        .toBeLessThan(2);
+    const mark = await r.locator('.mark').boundingBox();
+    await page.mouse.click(mark!.x + 8, mark!.y + 6);
+    await button(r, 'Green highlighter').click();
+    await expect(r.locator('.mark.green')).toHaveCount(1);
+    await page.keyboard.press('Control+z');
+    await expect(r.locator('.mark.yellow')).toHaveCount(1);
+    await page.keyboard.press('Control+y');
+    await expect(r.locator('.mark.green')).toHaveCount(1);
+});
+
+test('Writing is deliberate, conflicting versions can be kept separately and page links reopen the PDF', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await select(page, r);
+    await button(r, 'Add note').click();
+    await expect(r.locator('.cm-content')).toBeFocused();
+    await page.keyboard.insertText('First idea.');
+    await button(r, 'Send to Inkdrop').click();
+    await expect(button(r, 'Create note')).toBeDisabled();
+    await r.getByLabel('Notebook', { exact: true }).selectOption({ label: '研究 / 閱讀' });
+    await button(r, 'Create note').click();
+    await expect(r.locator('.save-status')).toContainText('In Inkdrop');
+    const stored = await page.evaluate(() => window.fixture.db['note:1']);
+    expect(stored.bookId).toBe('book:2');
+    expect(stored.body).toContain(sentence);
+    expect(stored.body).not.toContain(privateText);
+    expect(stored.share).toBe('private');
+    await r.locator('.cm-content').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(' Local change.');
+    await page.evaluate(() =>
+        Object.assign(window.fixture.db['note:1'], { body: 'Separate remote edits', _rev: 'new-rev' }),
+    );
+    await button(r, 'Review changes').click();
+    await expect(r.locator('.versions')).toContainText('Separate remote edits');
+    await expect(r.locator('.versions')).toContainText('Local change.');
+    await expect(button(r, 'Update note')).toHaveCount(0);
+    await button(r, 'Save as new note').click();
+    await button(r, 'Create note').click();
+    await expect(r.locator('dialog')).toHaveCount(0);
+    const db = await page.evaluate(() => window.fixture.db);
+    expect(db['note:1'].body).toBe('Separate remote edits');
+    expect(db['note:2'].body).toContain('Local change.');
+    await button(r, 'Back to Inkdrop').click();
+    await page
+        .locator('#citation')
+        .evaluate(
+            (a, href) => a.setAttribute('href', href),
+            /\((#paper-[a-f\d-]+)\)/.exec(stored.body)![1],
+        );
+    await page.locator('#citation').click();
+    await expect(r.locator('.mark')).toBeInViewport();
+});
+
+test('Whole translation is manual and resumes only missing pages across sessions', async ({ page }) => {
+    const r = await open(page);
+    const calls = () =>
+        page.evaluate(() => window.fixture.inputs.map((v) => JSON.parse(v.input).message.content));
+    await button(r, 'More').click();
+    await button(r, 'Translate entire paper…').click();
+    await expect(r.locator('dialog')).toContainText('4 pages');
+    await expect(r.locator('dialog')).toContainText('sent page by page');
+    expect(await calls()).toEqual([]);
+    await page.evaluate(() => (window.fixture.pauseOnRequest = 2));
+    await button(r, 'Start translation').click();
+    await expect.poll(calls).toHaveLength(2);
+    await button(r, 'Stop').click();
+    await expect(r.locator('.whole-head')).toContainText('Paused · 1 / 4');
+    await expect.poll(() => page.evaluate(() => window.fixture.closed)).toBeGreaterThan(0);
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await page.locator('.paper-reading-button').click();
+    await expect(r.locator('.whole-head')).toContainText('Paused · 1 / 4');
+    expect(await calls()).toHaveLength(2);
+    await button(r, 'Resume').click();
+    await expect(r.locator('.whole-head')).toContainText('Complete · 4 / 4');
+    const sent = await calls();
+    expect(sent).toHaveLength(4);
+    expect(sent.filter((s: string) => s.includes(sentence))).toHaveLength(1);
+    expect(sent[2]).toContain('second page');
+    expect(sent[3]).toContain('third page');
+    await expect(r.locator('.whole-options')).toContainText('1 page without text');
+    await button(r, 'Export translation').click();
+    const exported = await page.evaluate(() => window.fixture.files[0].text);
+    expect(exported).toContain('Page 3');
+    expect(exported).toContain('測試段落的譯文');
+    await button(r, 'Back to notes').click();
+    await expect(r.locator('.cm-content')).not.toContainText('測試段落的譯文');
+    expect(await page.evaluate(() => window.fixture.db)).toEqual({});
+});
+
+test('Search, continuous marking, region mode and narrow notes work without shrinking text', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 840, height: 720 });
+    const r = await open(page);
+    await page.keyboard.press('Control+f');
+    await r.getByRole('textbox', { name: 'Find in paper' }).fill('observation');
+    await expect(r.locator('.find small')).toHaveText('1 / 1');
+    await expect(r.getByLabel('Go to page')).toHaveValue('2');
+    await page.keyboard.press('Escape');
+    await goTo(page, r, 1);
+    await page.keyboard.press('h');
+    await expect(button(r, 'Turn off highlighter')).toBeVisible();
+    const pos = (await r.getByText(sentence, { exact: true }).boundingBox())!;
+    await page.mouse.move(pos.x + 2, pos.y + 6);
+    await page.mouse.down();
+    await page.mouse.move(pos.x + pos.width - 1, pos.y + 6, { steps: 12 });
+    await page.mouse.up();
+    await expect(r.locator('.mark')).toHaveCount(1);
+    await expect(r.locator('.float')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('r');
+    await page.mouse.move(180, 320);
+    await page.mouse.down();
+    await page.mouse.move(380, 404, { steps: 6 });
+    await page.mouse.up();
+    await expect(button(r, 'Translate')).toHaveCount(0);
+    const width = (await r.locator('.page').first().boundingBox())!.width;
+    await button(r, 'Add note').click();
+    await expect(r.locator('.editor')).toContainText('Figure or equation');
+    await expect(r.locator('.region')).toHaveCount(1);
+    expect((await r.locator('.page').first().boundingBox())!.width).toBe(width);
+    await button(r, 'Highlights 2').click();
+    await expect(r.locator('.excerpt')).toHaveCount(2);
+    await button(r, 'Add remaining quotes to notes').click();
+    await expect(r.locator('.page-label')).toHaveCount(2);
+    const handle = r.getByRole('separator', { name: 'Resize notes' });
+    await expect(handle).toHaveAttribute('aria-orientation', 'horizontal');
+    const edge = (await handle.boundingBox())!;
+    await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(edge.x + edge.width / 2, edge.y - 78, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => (await handle.boundingBox())!.y).toBeLessThan(edge.y - 52);
+    expect((await r.locator('.page').first().boundingBox())!.width).toBe(width);
+    await page.setViewportSize({ width: 400, height: 720 });
+    await button(r, 'Find in paper').click();
+    await r.getByRole('textbox', { name: 'Find in paper' }).fill(sentence);
+    await expect(r.locator('.find small')).toHaveText('1 / 1');
+    await expect(r.locator('.find')).toBeInViewport({ ratio: 1 });
+    await button(r, 'Next match').click();
+    await button(r, 'Previous match').click();
+    await button(r, 'Close search').click();
+    await expect(r.locator('.find')).toHaveCount(0);
+});
+
+test('Shift T and the arrow open a chooser without sending. Context must be checked explicitly each time.', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await select(page, r);
+    await page.keyboard.press('Shift+t');
+    await expect(r.locator('.providers')).toBeVisible();
+    const context = r.getByRole('checkbox', { name: 'Include context' });
+    await expect(context).not.toBeChecked();
+    await context.check();
+    await expect(r.locator('blockquote')).toContainText('confidential');
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(0);
+    await button(r, 'Send selection and context').click();
+    await expect(r.locator('.reply')).toContainText('譯文');
+    expect(await page.evaluate(() => window.fixture.inputs[0].input)).toContain('confidential');
+    await page.keyboard.press('Escape');
+    await select(page, r);
+    await button(r, 'Translation service').click();
+    await expect(context).not.toBeChecked();
+    expect(await page.evaluate(() => window.fixture.inputs)).toHaveLength(1);
+    await r.locator('.providers button').filter({ hasText: 'Claude Code' }).click();
+    await page.evaluate(() => (window.fixture.fail = true));
+    await button(r, 'Translate').click();
+    await expect(r.locator('.ai-card .warning')).toContainText('Claude Code');
+    expect(await page.evaluate(() => window.fixture.inputs[1].input)).not.toContain(privateText);
+    await page.evaluate(() => (window.fixture.fail = false));
+    await button(r, 'Retry').click();
+    await expect(r.locator('.reply')).toContainText('譯文');
+    expect(await page.evaluate(() => window.fixture.inputs.map((i) => i.program))).toEqual([
+        'agy',
+        'claude',
+        'claude',
+    ]);
+    await button(r, 'Ask').click();
+    await r.getByLabel('Ask about the selection').fill('取消的問題');
+    await context.check();
+    await button(r, 'Cancel').click();
+    await button(r, 'Explain').click();
+    await expect(r.locator('.reply')).toContainText('譯文');
+    const explanation = await page.evaluate(() => window.fixture.inputs.at(-1)!.input);
+    expect(explanation).toContain(sentence);
+    expect(explanation).not.toContain(privateText);
+    expect(explanation).not.toContain('取消的問題');
+    await button(r, 'Ask').click();
+    await expect(context).not.toBeChecked();
+    await r.getByLabel('Ask about the selection').fill('這是什麼假設？');
+    await button(r, 'Send question').click();
+    await expect(r.locator('.reply')).toContainText('譯文');
+    const last = await page.evaluate(() => window.fixture.inputs.at(-1)!.input);
+    expect(last).toContain('這是什麼假設？');
+    expect(last).not.toContain(privateText);
+    await button(r, 'Ask').click();
+    await context.check();
+    await r.getByLabel('Ask about the selection').fill('跟下一句有什麼關係？');
+    await r.getByLabel('Ask about the selection').press('Enter');
+    await expect(r.locator('.reply')).toContainText('譯文');
+    const withContext = await page.evaluate(() => window.fixture.inputs.at(-1)!.input);
+    expect(withContext).toContain(privateText);
+    expect(withContext).toContain('跟下一句有什麼關係？');
+});
+
+test('A local write failure never remounts a scrolled editor or destroys the selection', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    const editor = r.locator('.editor .cm-content');
+    await expect(editor).toBeFocused();
+    await page.keyboard.insertText(Array.from({ length: 200 }, (_, i) => 'Line ' + i).join('\n'));
+    await page.keyboard.press('Control+Home');
+    for (let i = 0; i < 3; i++) await page.keyboard.press('PageDown');
+    await expect
+        .poll(() => r.locator('.cm-scroller').evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(400);
+    const state = () =>
+        editor.evaluate((el) => ({
+            text: el.textContent,
+            top: el.parentElement!.scrollTop,
+            focus: document.activeElement === el,
+            offset: getSelection()!.focusOffset,
+        }));
+    await editor.evaluate(() => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+            if (this.name === 'papers' && !sessionStorage.getItem('retry'))
+                throw new DOMException('Quota', 'QuotaExceededError');
+            return put.apply(this, args);
+        };
+    });
+    await page.keyboard.insertText('測試儲存');
+    await expect(r.locator('.inline-error')).toBeVisible();
+    const before = await state();
+    expect(before.text).toContain('測試儲存');
+    expect(before.focus).toBe(true);
+    await editor.evaluate(() => sessionStorage.setItem('retry', '1'));
+    await button(r, 'Retry').click();
+    await expect(r.locator('.inline-error')).toHaveCount(0);
+    const after = await state();
+    expect(after.top).toBe(before.top);
+    expect(after.offset).toBe(before.offset);
+    expect(after.focus).toEqual(true);
+    await button(r, 'More').click();
+    await button(r, 'Export Markdown').click();
+    const saved = await page.evaluate(() => window.fixture.files[0].text);
+    expect(saved).toContain('測試儲存');
+    expect(saved).toContain('Line 199');
+});
+test('Importing remote changes leaves a durable backup and a single undo step', async ({ page }) => {
+    const r = await open(page);
+    await button(r, 'Show notes').click();
+    await expect(r.locator('.cm-content')).toBeFocused();
+    await page.keyboard.insertText('Keep this first draft.');
+    await button(r, 'Send to Inkdrop').click();
+    await r.getByLabel('Notebook', { exact: true }).selectOption('book:1');
+    await button(r, 'Create note').click();
+    await expect(button(r, 'Review changes')).toBeVisible();
+    await page.evaluate(() => (window.fixture.db['note:1'].body = 'Another draft.'));
+    await button(r, 'Review changes').click();
+    await expect(r.locator('.versions mark').first()).toContainText('Keep this first draft.');
+    await button(r, 'Load Inkdrop version').click();
+    await expect(r.locator('.cm-content')).toContainText('Another draft.');
+    await r.locator('.cm-content').click();
+    await page.keyboard.press('Control+z');
+    await expect(r.locator('.cm-content')).toContainText('Keep this first draft.');
+    await button(r, 'Back to Inkdrop').click();
+    await page.locator('.paper-reading-button').click();
+    await button(r, 'More').click();
+    await button(r, 'Export draft backup').click();
+    expect(await page.evaluate(() => window.fixture.files[0].text)).toBe('Keep this first draft.');
+    expect(await page.evaluate(() => window.fixture.db['note:1'].body)).toBe('Another draft.');
+});
+
+test('Invalid input and a damaged PDF do not replace the open paper', async ({ page }) => {
+    const r = await open(page);
+    const input = r.locator('input[type=file]');
+    for (const [name, body] of [
+        ['report.txt', 'Read me'],
+        ['wrong.pdf', 'Not a PDF'],
+        ['broken.pdf', '%PDF-1.4 broken xref'],
+    ]) {
+        await input.setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from(body) });
+        await expect(r.getByRole('alert')).toContainText('PDF');
+        await button(r, 'Dismiss error').click();
+        await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+    }
+    await page.keyboard.press('f');
+    await expect(r.locator('.focus')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(r.locator('.focus')).toHaveCount(0);
+});
+test('Connecting an existing open note is local until an explicit update. Removing the last paper preserves Inkdrop.', async ({
+    page,
+}) => {
+    const r = await launch(page);
+    await button(r, 'Back to Inkdrop').click();
+    const existing = Array.from({ length: 40 }, (_, i) => 'Existing content. Line ' + i).join('\n');
+    await page.evaluate((body) => {
+        window.fixture.db['note:one'] = {
+            _id: 'note:one',
+            title: 'Existing research',
+            body,
+            share: 'private',
+            bookId: 'book:2',
+            _rev: 'first',
+        };
+        window.fixture.editing = { _id: 'note:one', body };
+    }, existing);
+    await page.locator('.paper-reading-button').click();
+    await button(r, 'Choose PDF').waitFor();
+    await r.locator('input[type=file]').setInputFiles(await examplePdf());
+    await button(r, 'Show notes').click();
+    await expect(r.locator('.cm-content')).toBeFocused();
+    await button(r, 'Link current note…').click();
+    await expect(button(r, 'Load locally')).toBeEnabled();
+    await expect(r.locator('dialog')).not.toContainText('Append');
+    await button(r, 'Cancel').click();
+    await r.locator('.cm-content').click();
+    await page.keyboard.insertText('Add this after.');
+    await button(r, 'Send to Inkdrop').click();
+    await button(r, 'Link current note…').click();
+    await expect(r.locator('.existing-note')).toHaveText(existing);
+    await button(r, 'Merge locally').click();
+    await expect(r.locator('.cm-content')).toContainText('Add this after.');
+    await expect(r.locator('.cm-content')).toContainText('Existing content.');
+    expect(await page.evaluate(() => window.fixture.db['note:one'].body)).toBe(existing);
+    await button(r, 'Review changes').click();
+    await expect(r.locator('.versions mark').first()).toContainText('Add this after.');
+    await expect(r.locator('.versions mark').first()).not.toContainText('Existing content.');
+    const row = r.locator('.version-pair').filter({ hasText: 'Existing content.' });
+    await expect(row.locator('pre')).toHaveCount(2);
+    const grid = r.getByRole('region', { name: 'Note differences' });
+    await expect.poll(() => grid.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    const tops = () =>
+        row
+            .locator('pre')
+            .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top));
+    const before = await tops();
+    expect(before[0]).toBe(before[1]);
+    await grid.evaluate((el) => (el.scrollTop = 0));
+    const after = await tops();
+    expect(after[0]).toBe(after[1]);
+    expect(after[0]).toBeGreaterThan(before[0]);
+    await button(r, 'Update note').click();
+    await expect(r.locator('dialog')).toHaveCount(0);
+    const stored = await page.evaluate(() => window.fixture.db['note:one'].body);
+    expect(stored).toBe(existing + '\n\nAdd this after.');
+    await r.locator('.cm-content').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(' Pending.');
+    await button(r, 'Recent papers').click();
+    await button(r, 'Remove local copy…').click();
+    await expect(button(r, 'Cancel')).toBeFocused();
+    await button(r, 'Export notes').click();
+    expect(await page.evaluate(() => window.fixture.files[0].text)).toContain('Pending.');
+    await button(r, 'Remove copy').click();
+    await expect(button(r, 'Choose PDF')).toBeEnabled();
+    await button(r, 'Back to Inkdrop').click();
+    await page.locator('.paper-reading-button').click();
+    await expect(button(r, 'Choose PDF')).toBeEnabled();
+    expect(await page.evaluate(() => window.fixture.db['note:one'].body)).toBe(stored);
+});
+test('A dropped PDF can be marked and reopened after deleting the original test fixture', async ({
+    page,
+}, info) => {
+    const { writeFile, unlink } = await import('node:fs/promises');
+    const r = await launch(page);
+    const fixture = await examplePdf('A movable document');
+    const path = info.outputPath('movable.pdf');
+    await writeFile(path, fixture.buffer);
+    await r.locator('input[type=file]').evaluate((input) =>
+        input.addEventListener(
+            'change',
+            (e) => {
+                e.stopImmediatePropagation();
+                const dataTransfer = new DataTransfer();
+                dataTransfer.items.add((input as HTMLInputElement).files![0]);
+                document
+                    .querySelector('main')!
+                    .dispatchEvent(
+                        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }),
+                    );
+            },
+            { once: true, capture: true },
+        ),
+    );
+    await r.locator('input[type=file]').setInputFiles(path);
+    await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+    await select(page, r);
+    await page.keyboard.press('3');
+    await expect(r.locator('.mark.blue')).toHaveCount(1);
+    await button(r, 'Back to Inkdrop').click();
+    await expect(page.locator('#paper-reading')).toHaveCount(0);
+    await unlink(path);
+    await page.locator('.paper-reading-button').click();
+    await expect(r.locator('.mark.blue')).toHaveCount(1);
+    await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+});
