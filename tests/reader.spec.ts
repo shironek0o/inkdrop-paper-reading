@@ -120,6 +120,10 @@ test('The sidebar and toolbar open one small English dialog. X, Esc and the back
     await button(r, 'Back to Inkdrop').click();
     await expect(dialog).toHaveCount(0);
     await expect(toolbar).toBeFocused();
+    // Inkdrop sizes and spaces sidebar icons through its svg-icon class.
+    await expect(sidebar.locator('svg')).toHaveClass(/\bsvg-icon\b/);
+    await expect(sidebar.locator('svg')).toHaveAttribute('height', '1em');
+    await expect(toolbar.locator('svg')).toHaveAttribute('height', '18');
     await sidebar.click();
     await expect(button(r, 'Choose PDF')).toBeEnabled();
     await page.keyboard.press('Escape');

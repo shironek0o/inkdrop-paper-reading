@@ -7,10 +7,11 @@ import { parseAnchor, type Jump } from './model.ts';
 import { paperPath } from './paper-icon.ts';
 import { setupDialog } from './window.ts';
 
-function paperIcon(size: number) {
+function paperIcon(size: number | string, className?: string) {
     return h(
         'svg',
         {
+            className,
             width: size,
             height: size,
             viewBox: '0 0 24 24',
@@ -45,7 +46,7 @@ function registerButtons(env: PluginEnvironment) {
                 className: 'sidebar-menu-item-papers',
                 selectable: true,
                 onClick: open,
-                renderIcon: () => paperIcon(16),
+                renderIcon: () => paperIcon('1em', 'svg-icon'),
             },
             'Papers',
         );
