@@ -689,6 +689,222 @@ test('An interrupted first save recovers its link even if the write finishes aft
     expect(db['note:1'].body).toBe('Same note, revised.');
 });
 
+async function selectPhrase(page: Page, r: FrameLocator) {
+    const line = r.locator('.textLayer').getByText(sentence, { exact: true });
+    const box = (await line.boundingBox())!;
+    const [start, end] = await line.evaluate((el) => {
+        const range = document.createRange();
+        const first = el.textContent!.indexOf('these words');
+        range.setStart(el.firstChild!, first);
+        range.setEnd(el.firstChild!, first + 'these words'.length);
+        const rect = range.getBoundingClientRect();
+        return [
+            rect.left - el.getBoundingClientRect().left,
+            rect.right - el.getBoundingClientRect().left,
+        ];
+    });
+    await page.mouse.move(box.x + start + 1, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + end - 1, box.y + box.height / 2, { steps: 10 });
+    await page.mouse.up();
+    await expect(button(r, 'Translate')).toBeVisible();
+}
+
+test('AI settings test the selected command with a fixed sample, persist the path and share only matching terms', async ({
+    page,
+}) => {
+    const r = await launch(page);
+    const calls = () => page.evaluate(() => window.fixture.inputs);
+    await button(r, 'Settings').click();
+    await button(r, 'AI & translation').click();
+    await expect(r.getByLabel('Default service')).toHaveValue('agy');
+    await r.getByLabel('Gemini model').selectOption('gemini-4-neon-medium');
+    await r.locator('.command-path summary').click();
+    const path = r.getByLabel('Executable path', { exact: true });
+    await path.fill('agy --help');
+    await expect(button(r, 'Save settings')).toBeDisabled();
+    await expect(button(r, 'Test connection')).toBeDisabled();
+    await path.fill('/opt/demo cli/agy');
+    await r.locator('summary').filter({ hasText: 'Personal glossary' }).click();
+    const glossary = r.getByLabel('Personal glossary', { exact: true });
+    await glossary.fill('unfinished');
+    await expect(button(r, 'Save settings')).toBeDisabled();
+    await glossary.fill('these words = 這幾個字\nmodel = 固定術語\nunused = secret');
+    await r.getByLabel('Short translations').selectOption('academic');
+    expect(await calls()).toHaveLength(0);
+    await page.evaluate(() => (window.fixture.reply = '準確率為 92%。'));
+    await button(r, 'Test connection').click();
+    await expect(r.locator('.sample')).toContainText('92%');
+    const first = (await calls())[0];
+    expect(first.program).toBe('/opt/demo cli/agy');
+    expect(first.args).toContain('gemini-4-neon-medium');
+    expect(first.input).toContain('The model achieved 92% accuracy.');
+    expect(first.input).not.toMatch(/固定術語|這幾個字|secret/);
+    await page.evaluate(() => (window.fixture.reply = '另一個結果為 92%。'));
+    await button(r, 'Test connection').click();
+    await expect(r.locator('.sample')).toContainText('另一個結果');
+    await button(r, 'Save settings').click();
+    await button(r, 'Back to Inkdrop').click();
+    await page.locator('.paper-reading-button').click();
+    await r.locator('input[type=file]').setInputFiles(await examplePdf());
+    await expect(r.getByText(sentence, { exact: true })).toBeVisible();
+    await selectPhrase(page, r);
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toContainText('另一個結果');
+    const request = (await calls())[2];
+    expect(request.program).toBe(first.program);
+    expect(request.args).toEqual(first.args);
+    expect(request.input).toContain('these words = 這幾個字');
+    expect(request.input).not.toMatch(/白話|固定術語|secret|confidential/);
+    await r.locator('button.switch').click();
+    await button(r, 'AI settings').click();
+    await expect(r.getByLabel('Gemini model')).toHaveValue('gemini-4-neon-medium');
+    await button(r, 'Cancel').click();
+    await expect(button(r, 'Translate')).toBeVisible();
+    expect(await calls()).toHaveLength(3);
+});
+
+test('Sentence retry previews just one sentence, cancel sends nothing, and a manual retranslation bypasses cache', async ({
+    page,
+}) => {
+    const r = await open(page);
+    const calls = () =>
+        page.evaluate(() => window.fixture.inputs.map((i) => JSON.parse(i.input).message.content));
+    await selectPhrase(page, r);
+    await button(r, 'Translate').click();
+    await button(r, 'Translate').click();
+    await expect(button(r, 'Retry with sentence')).toBeVisible();
+    const first = (await calls())[0];
+    expect(first).toMatch(/選文：these words$/);
+    expect(first).not.toMatch(/參考前後文：|confidential|Exactly/);
+    await button(r, 'Retry with sentence').click();
+    await expect(r.locator('.ai-card blockquote')).toHaveText(sentence);
+    await expect(r.locator('.reply')).toContainText('譯文');
+    await button(r, 'Cancel').click();
+    await button(r, 'Retry with sentence').click();
+    expect(await calls()).toHaveLength(1);
+    await button(r, 'Send sentence').click();
+    await expect(r.getByText('Used sentence context')).toBeVisible();
+    const second = (await calls())[1];
+    expect(second).toContain('參考前後文：' + sentence);
+    expect(second).toMatch(/選文：these words$/);
+    expect(second).not.toContain(privateText);
+    await page.evaluate(() => (window.fixture.reply = '重新翻譯的答案'));
+    await r.locator('.switch').click();
+    await expect(r.getByLabel('Include surrounding sentence')).not.toBeChecked();
+    await button(r, 'Translate again').click();
+    await expect(r.locator('.reply')).toHaveText('重新翻譯的答案');
+    expect(await calls()).toEqual([first, second, first]);
+});
+
+test('Retry keeps the approved context for the same agent and sending a question twice asks the agent twice', async ({
+    page,
+}) => {
+    const r = await open(page);
+    await selectPhrase(page, r);
+    await button(r, 'Translate').click();
+    await button(r, 'Translate').click();
+    await button(r, 'Retry with sentence').click();
+    await page.evaluate(() => (window.fixture.fail = true));
+    await button(r, 'Send sentence').click();
+    await expect(r.locator('.ai-card [role=alert]')).toBeVisible();
+    await page.evaluate(() => (window.fixture.fail = false));
+    await button(r, 'Retry').click();
+    await expect(r.getByText('Used sentence context')).toBeVisible();
+    for (const reply of ['第一個回答', '另一個回答']) {
+        await button(r, 'Ask').click();
+        await r.getByLabel('Ask about the selection').fill('What does this mean?');
+        await expect(r.getByLabel('Include surrounding sentence')).not.toBeChecked();
+        await page.evaluate((value) => (window.fixture.reply = value), reply);
+        await button(r, 'Send question').click();
+        await expect(r.locator('.reply')).toHaveText(reply);
+    }
+    const inputs = await page.evaluate(() => window.fixture.inputs.map((item) => item.input));
+    expect(inputs).toHaveLength(5);
+    expect(inputs[1]).toContain(sentence);
+    expect(inputs[2]).toBe(inputs[1]);
+    expect(inputs[3]).not.toContain('參考前後文：');
+    expect(inputs[4]).toBe(inputs[3]);
+});
+
+test('Optional automatic context is limited to short selections, and Selection only disables context in Ask', async ({
+    page,
+}) => {
+    const r = await open(page);
+    const configure = async (mode: string) => {
+        await button(r, 'More').click();
+        await button(r, 'Settings').click();
+        await button(r, 'AI & translation').click();
+        await r.getByLabel('Sentence context', { exact: true }).selectOption(mode);
+        await button(r, 'Save settings').click();
+    };
+    await configure('auto');
+    await selectPhrase(page, r);
+    await button(r, 'Translate').click();
+    await expect(r.getByText('Used sentence context')).toBeVisible();
+    const input = await page.evaluate(() => window.fixture.inputs[0].input);
+    expect(input).toContain(sentence);
+    expect(input).not.toContain(privateText);
+    await button(r, 'Explain').click();
+    await expect(r.locator('.reply.explain')).toContainText('譯文');
+    await button(r, 'Translate').click();
+    await expect(r.getByText('Used sentence context')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await select(page, r);
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toContainText('譯文');
+    expect(await page.evaluate(() => window.fixture.inputs.at(-1)!.input)).not.toContain(
+        '參考前後文：',
+    );
+    await page.keyboard.press('Escape');
+    await configure('off');
+    await selectPhrase(page, r);
+    await button(r, 'Translate').click();
+    await expect(r.locator('.reply')).toContainText('譯文');
+    await expect(button(r, 'Retry with sentence')).toHaveCount(0);
+    expect(await page.evaluate(() => window.fixture.inputs.at(-1)!.input)).not.toContain(
+        '參考前後文：',
+    );
+    await button(r, 'Ask').click();
+    await expect(r.locator('.ai-card input[type=checkbox]')).toHaveCount(0);
+});
+
+test('Narrow connection settings handle failure, cancellation and switching away without sending paper data', async ({
+    page,
+}) => {
+    await page.setViewportSize({ width: 374, height: 700 });
+    const r = await launch(page);
+    await button(r, 'Settings').click();
+    await button(r, 'AI & translation').click();
+    await r.getByLabel('Default service').selectOption('claude');
+    await page.evaluate(() => (window.fixture.fail = true));
+    await button(r, 'Test connection').click();
+    await expect(r.getByRole('alert')).toContainText('Claude Code');
+    await page.evaluate(() => {
+        window.fixture.fail = false;
+        window.fixture.pauseOnRequest = 2;
+    });
+    await button(r, 'Test connection').click();
+    await expect.poll(() => page.evaluate(() => window.fixture.inputs.length)).toBe(2);
+    await button(r, 'Stop test').click();
+    await expect.poll(() => page.evaluate(() => window.fixture.closed)).toBeGreaterThan(0);
+    await r.getByLabel('Default service').selectOption('local');
+    await expect(r.getByText('Text stays on this device.', { exact: false })).toBeVisible();
+    await expect(r.getByLabel('Gemini model')).toHaveCount(0);
+    await expect(r.locator('.modal')).toBeInViewport();
+    expect(await r.locator('.settings-body').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+        true,
+    );
+    await button(r, 'Cancel').click();
+    await button(r, 'Settings').click();
+    await button(r, 'AI & translation').click();
+    await expect(r.getByLabel('Default service')).toHaveValue('agy');
+    expect(await page.evaluate(() => window.fixture.inputs.map((i) => i.program))).toEqual([
+        'claude',
+        'claude',
+    ]);
+});
+
 test('Only an explicit selection goes to Gemini, and changing the service waits for consent', async ({
     page,
 }) => {

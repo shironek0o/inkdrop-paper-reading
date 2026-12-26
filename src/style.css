@@ -1350,6 +1350,156 @@ textarea {
 .actions small {
     margin-right: auto;
 }
+.modal[open]:has(.settings-tabs) {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 18px;
+}
+.modal:has(.settings-tabs) .modal-head {
+    margin-bottom: 6px;
+}
+.settings-tabs {
+    padding: 0;
+    margin: 0 -4px;
+    gap: 14px;
+}
+.settings-tabs > button[aria-pressed] {
+    min-height: 40px;
+}
+.settings-body {
+    overflow-y: auto;
+    padding: 18px 5px 5px;
+    margin: 0 -5px;
+    min-height: 56px;
+}
+.agent-row,
+.test-connection,
+.card-tools,
+.test-connection small {
+    display: flex;
+    align-items: center;
+}
+.agent-row {
+    gap: 12px;
+}
+.agent-row label {
+    flex: 1;
+    min-width: 0;
+    margin-bottom: 0;
+}
+.route,
+.sample {
+    display: block;
+    margin-top: 7px;
+}
+.ai-settings details {
+    margin-top: 10px;
+}
+.ai-settings summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    padding: 4px 0;
+    color: var(--strong);
+    font-weight: 500;
+}
+.command-path summary {
+    font-size: 12px;
+    white-space: nowrap;
+}
+.ai-settings summary::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    transform: rotate(-45deg);
+    border: solid var(--muted);
+    border-width: 0 1.5px 1.5px 0;
+    margin: 0 3px 0 1px;
+    flex: none;
+}
+.ai-settings details[open] summary::before {
+    transform: rotate(45deg);
+}
+.command-path code {
+    color: var(--muted);
+    user-select: text;
+    font-weight: 400;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+.command-path summary code {
+    display: flex;
+    min-width: 0;
+    margin-left: auto;
+}
+.command-path summary code span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.command-path[open] summary code {
+    display: none;
+}
+.command-path label {
+    margin: 8px 0;
+}
+.test-connection {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-top: 12px;
+}
+.test-connection button {
+    color: var(--accent);
+    background: var(--active);
+}
+.test-connection small {
+    gap: 5px;
+}
+.test-connection .lucide {
+    width: 15px;
+    height: 15px;
+}
+.test-connection .success {
+    color: var(--accent);
+}
+.test-result {
+    min-height: 23px;
+}
+.sample {
+    user-select: text;
+    padding-top: 5px;
+    margin: 0;
+}
+.ai-settings hr {
+    margin: 14px 0 17px;
+}
+.ai-settings .field {
+    color: var(--text);
+}
+.ai-settings select {
+    text-overflow: ellipsis;
+}
+.glossary textarea {
+    resize: vertical;
+    min-height: 74px;
+}
+.glossary label {
+    margin-bottom: 0;
+}
+.settings-body + .actions {
+    margin-top: 12px;
+}
+@media (max-width: 445px) {
+    .modal:has(.settings-tabs) {
+        padding: 14px 16px;
+        max-width: calc(100% - 20px);
+    }
+    .agent-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+}
 .versions {
     margin-top: 18px;
 }
@@ -1519,6 +1669,23 @@ textarea {
     color: var(--strong);
     user-select: text;
     overflow-wrap: anywhere;
+}
+.ai-card .retry-sentence,
+.sentence-label {
+    align-self: flex-start;
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 6px;
+}
+.ai-card .retry-sentence {
+    min-height: 26px;
+    margin-left: -6px;
+    padding: 0 6px;
+    color: var(--accent);
+}
+.ai-card .retry-sentence svg {
+    width: 13px;
+    height: 13px;
 }
 .reply.explain {
     max-height: 326px;

@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { errorMessage, services, type Service } from './ai.ts';
 import { literal, type Host, type Paper } from './model.ts';
+import type { Preferences } from './preferences.ts';
 import { normalizeText } from './selection.ts';
 
 type Part = { text: string; y: number; original?: boolean };
@@ -120,6 +121,7 @@ export async function translatePages(
     signal: AbortSignal,
     save: (page: number) => Promise<boolean>,
     retry?: number,
+    preferences?: Preferences,
 ) {
     const { service, pages } = data;
     let failures = 0;
@@ -134,7 +136,10 @@ export async function translatePages(
                 if (signal.aborted) return;
                 const text = part.original
                     ? part.text
-                    : await runner.run({ service, task: 'translate', text: part.text }, () => {});
+                    : await runner.run(
+                          { service, task: 'translate', text: part.text, preferences, passage: true },
+                          () => {},
+                      );
                 if (signal.aborted) return;
                 page.parts.push({ ...part, text });
                 if (!(await save(n))) return;

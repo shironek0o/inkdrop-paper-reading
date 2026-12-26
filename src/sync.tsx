@@ -14,6 +14,10 @@ import {
     Settings,
 } from 'lucide-preact';
 import { syncState, type Book, type Host, type Paper, type RemoteNote } from './model.ts';
+import { AISettings } from './ai-settings.tsx';
+import { preferredService } from './assistant.tsx';
+import { services, type Service } from './ai.ts';
+import { glossaryEntries, preferences, savePreferences, serviceKey, validPath } from './preferences.ts';
 import { IconButton, Modal } from './ui.tsx';
 import { type AutoSave, bookLabel, chooseNotebook, newNote, notebooks } from './notes.ts';
 
@@ -117,14 +121,38 @@ export function NoteFooter({
     );
 }
 
-export function NoteSettings({ host, close }: { host: Host; close: () => void }) {
+export function ReaderSettings({
+    host,
+    close,
+    startAI,
+}: {
+    host: Host;
+    close: () => void;
+    startAI: boolean;
+}) {
+    const [ai, setAI] = useState(startAI);
+    const [original] = useState(preferences);
+    const [initialService] = useState(() => preferredService() || 'agy');
+    const [prefs, change] = useState(original);
+    const [service, select] = useState<Service>(initialService);
+    const saveAI = ai || prefs !== original || service !== initialService;
+    const invalid = (Object.keys(services) as Service[]).find(
+        (s) => !validPath(s, prefs.paths[s]?.trim() || ''),
+    );
+    const problem = invalid
+        ? 'Use an absolute path ending in /' + invalid + '.'
+        : glossaryEntries(prefs.glossary).some((pair) => pair.length !== 2 || !pair[0] || !pair[1])
+          ? 'Use one term = translation per line in your glossary.'
+          : '';
     const [books, setBooks] = useState<Book[]>();
     const [book, setBook] = useState('');
     const [automatic, setAutomatic] = useState(host.autoSave);
-    const [error, setError] = useState('');
+    const [bookError, setBookError] = useState('');
+    const [saveError, setSaveError] = useState('');
+    const error = problem || saveError || (!ai && bookError);
     useEffect(() => {
         if (!host.setAutoSave) {
-            setError('Quit and reopen Inkdrop to finish updating Paper Reading.');
+            setBookError('Quit and reopen Inkdrop to finish updating Paper Reading.');
             return;
         }
         void notebooks(host)
@@ -132,52 +160,81 @@ export function NoteSettings({ host, close }: { host: Host; close: () => void })
                 setBooks(books);
                 setBook(selected);
             })
-            .catch(() => setError('Cannot load notebooks. Try again when Inkdrop is ready.'));
+            .catch(() => setBookError('Cannot load notebooks. Try again when Inkdrop is ready.'));
     }, []);
     function save() {
         try {
             if (host.autoSave !== automatic) host.setAutoSave(automatic);
             host.autoSave = automatic;
-            chooseNotebook(book);
+            if (book) chooseNotebook(book);
+            if (saveAI) {
+                const paths = { ...prefs.paths };
+                for (const key of Object.keys(paths) as Service[]) paths[key] = paths[key]?.trim();
+                savePreferences({ ...prefs, paths });
+                localStorage.setItem(serviceKey, service);
+                host.clearCache();
+            }
             close();
         } catch {
-            setError('Could not save settings. Try again.');
+            setSaveError('Could not save settings. Try again.');
         }
     }
     return (
-        <Modal title="Note settings" close={close}>
-            <label class="field">
-                Default notebook
-                <select
-                    aria-label="Default notebook"
-                    disabled={!books}
-                    value={book}
-                    onChange={(e) => setBook(e.currentTarget.value)}
-                >
-                    <option value="" disabled>
-                        {books ? 'Choose a notebook' : error ? 'Unavailable' : 'Loading…'}
-                    </option>
-                    {books?.map((b) => (
-                        <option key={b.id} value={b.id}>
-                            {bookLabel(b)}
-                        </option>
-                    ))}
-                </select>
-                <small>For new paper notes. Existing notes stay where they are.</small>
-            </label>
-            <label class="auto-save">
-                <input
-                    type="checkbox"
-                    checked={automatic}
-                    onChange={(e) => setAutomatic(e.currentTarget.checked)}
-                />
-                Auto-save notes to Inkdrop
-            </label>
-            <small>
-                {automatic
-                    ? 'Creates a note when you write or add a quote.'
-                    : 'New notes stay on this device until you choose Send to Inkdrop.'}
-            </small>
+        <Modal title="Settings" close={close}>
+            <nav class="tabs settings-tabs" aria-label="Settings sections">
+                <button aria-pressed={!ai} onClick={() => setAI(false)}>
+                    Notes
+                </button>
+                <button aria-pressed={ai} onClick={() => setAI(true)}>
+                    AI &amp; translation
+                </button>
+            </nav>
+            <div class="settings-body" key={ai ? 'ai' : 'notes'}>
+                {ai ? (
+                    <AISettings
+                        host={host}
+                        value={prefs}
+                        change={change}
+                        service={service}
+                        select={select}
+                    />
+                ) : (
+                    <>
+                        <label class="field">
+                            Default notebook
+                            <select
+                                aria-label="Default notebook"
+                                disabled={!books}
+                                value={book}
+                                onChange={(e) => setBook(e.currentTarget.value)}
+                            >
+                                <option value="" disabled>
+                                    {books ? 'Choose a notebook' : error ? 'Unavailable' : 'Loading…'}
+                                </option>
+                                {books?.map((b) => (
+                                    <option key={b.id} value={b.id}>
+                                        {bookLabel(b)}
+                                    </option>
+                                ))}
+                            </select>
+                            <small>For new paper notes. Existing notes stay where they are.</small>
+                        </label>
+                        <label class="auto-save">
+                            <input
+                                type="checkbox"
+                                checked={automatic}
+                                onChange={(e) => setAutomatic(e.currentTarget.checked)}
+                            />
+                            Auto-save notes to Inkdrop
+                        </label>
+                        <small>
+                            {automatic
+                                ? 'Creates a note when you write or add a quote.'
+                                : 'New notes stay on this device until you choose Send to Inkdrop.'}
+                        </small>
+                    </>
+                )}
+            </div>
             {error && (
                 <p class="warning" role="alert">
                     {error}
@@ -185,7 +242,7 @@ export function NoteSettings({ host, close }: { host: Host; close: () => void })
             )}
             <div class="actions">
                 <button onClick={close}>Cancel</button>
-                <button class="primary" disabled={!book} onClick={save}>
+                <button class="primary" disabled={(!book && !ai) || !!problem} onClick={save}>
                     Save settings
                 </button>
             </div>

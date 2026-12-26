@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import { Check, ChevronDown, Copy, NotebookPen, RotateCw, Square, X } from 'lucide-preact';
-import { errorMessage, services, type Service, type Task } from './ai.ts';
+import { Check, ChevronDown, Copy, NotebookPen, RotateCw, Settings, Square, X } from 'lucide-preact';
+import { destinations, errorMessage, services, shortTerm, type Service, type Task } from './ai.ts';
 import { clamp, literal, type Host } from './model.ts';
-import { contextText, type SelectionAt } from './selection.ts';
+import { preferences, serviceKey } from './preferences.ts';
+import { contextText, selectedSentence, type SelectionAt } from './selection.ts';
 import { IconButton } from './ui.tsx';
 
 export function Float({
@@ -79,13 +80,14 @@ export function Float({
     );
 }
 
-function surrounding(selected: SelectionAt) {
+function surrounding(selected: SelectionAt, sentenceOnly = false) {
     if (selected.fragments.length !== 1) return '';
     const first = selected.fragments[0];
     const layer = document.querySelector<HTMLElement>(
         `.page[data-page-number="${first.page}"] .textLayer`,
     );
     if (!layer) return '';
+    if (sentenceOnly) return selectedSentence(layer, selected);
     const text = contextText(layer, selected);
     const start = text.indexOf(selected.text);
     if (start < 0 || text.lastIndexOf(selected.text) !== start) return '';
@@ -99,10 +101,8 @@ function surrounding(selected: SelectionAt) {
     );
 }
 
-const preference = 'paper-reading.service';
-
 export function preferredService() {
-    const saved = localStorage.getItem(preference) as Service | null;
+    const saved = localStorage.getItem(serviceKey) as Service | null;
     return saved && Object.hasOwn(services, saved) ? saved : null;
 }
 
@@ -112,7 +112,7 @@ export function Providers({ service, select }: { service: Service; select: (s: S
             {(Object.keys(services) as Service[]).map((s) => (
                 <button key={s} onClick={() => select(s)} aria-pressed={service === s}>
                     <strong>{services[s]}</strong>
-                    <small>{s === 'local' ? 'On device' : 'Cloud'}</small>
+                    <small>{s === 'local' ? destinations[s] : 'Local CLI · ' + destinations[s]}</small>
                     {service === s && <Check size={16} />}
                 </button>
             ))}
@@ -127,7 +127,9 @@ export function Assistant({
     add,
     tell,
     choose,
+    settings,
 }: {
+    settings: () => void;
     choose: boolean;
     host: Host;
     selected: SelectionAt;
@@ -136,10 +138,16 @@ export function Assistant({
     tell: (text: string) => void;
 }) {
     const initial = preferredService();
+    const [prefs] = useState(preferences);
+    const [sentence] = useState(() =>
+        prefs.sentence !== 'off' && shortTerm(selected.text) ? surrounding(selected, true) : '',
+    );
+    const autoSentence = prefs.sentence === 'auto' ? sentence : '';
+    const [sentContext, setSentContext] = useState('');
     const [service, setService] = useState<Service>(initial || 'agy');
     const [task, setTask] = useState<Task>('translate');
     const [status, setStatus] = useState<
-        'first' | 'choose' | 'waiting' | 'done' | 'stopped' | 'failed' | 'ask'
+        'first' | 'choose' | 'waiting' | 'done' | 'stopped' | 'failed' | 'ask' | 'sentence'
     >(choose ? 'choose' : initial ? 'waiting' : 'first');
     const [output, setOutput] = useState('');
     const [error, setError] = useState('');
@@ -154,9 +162,10 @@ export function Assistant({
         request.current++;
         host.assistant.cancel();
     }
-    async function run(next: Task, ask = '', excerpt = '') {
+    async function run(next: Task, ask = '', excerpt = '', fresh = false) {
         setTask(next);
         setStatus('waiting');
+        setSentContext(excerpt);
         setOutput('');
         setError('');
         const id = ++request.current;
@@ -164,7 +173,15 @@ export function Assistant({
         setContext('');
         try {
             const result = await host.assistant.run(
-                { service, task: next, text: selected.text, context: excerpt, question: ask },
+                {
+                    service,
+                    task: next,
+                    text: selected.text,
+                    context: excerpt,
+                    question: ask,
+                    preferences: prefs,
+                    fresh,
+                },
                 (value) => {
                     if (id === request.current) setOutput(value);
                 },
@@ -172,7 +189,7 @@ export function Assistant({
             if (id === request.current) {
                 setOutput(result);
                 setStatus('done');
-                localStorage.setItem(preference, service);
+                localStorage.setItem(serviceKey, service);
             }
         } catch (e) {
             if (id !== request.current) return;
@@ -187,12 +204,16 @@ export function Assistant({
                 ?.focus({ preventScroll: true });
     }, [status]);
     useEffect(() => {
-        if (initial && !choose) void run('translate');
+        if (initial && !choose) void run('translate', '', autoSentence);
         return stop;
     }, []);
     const reviewQuestion = status === 'choose' && !!question.trim();
     const around =
-        (status === 'choose' && !reviewQuestion) || status === 'ask' ? surrounding(selected) : '';
+        prefs.sentence !== 'off' && ((status === 'choose' && !reviewQuestion) || status === 'ask')
+            ? shortTerm(selected.text)
+                ? sentence
+                : surrounding(selected)
+            : '';
     const attach = around && around !== selected.text && (
         <>
             <label class="context">
@@ -201,7 +222,7 @@ export function Assistant({
                     checked={!!context}
                     onChange={() => setContext(context ? '' : around)}
                 />
-                Include context
+                {sentence ? 'Include surrounding sentence' : 'Include context'}
             </label>
             {context && <blockquote>{context}</blockquote>}
         </>
@@ -222,17 +243,22 @@ export function Assistant({
                             setStatus('choose');
                         }}
                     >
-                        {name} · {online ? 'Cloud' : 'On device'}
+                        {name}
                         <ChevronDown size={14} />
                     </button>
                 )}
-                <IconButton icon={X} label="Close translation" onClick={close} />
+                <div class="card-tools">
+                    {(status === 'first' || status === 'choose' || status === 'failed') && (
+                        <IconButton icon={Settings} label="AI settings" onClick={settings} />
+                    )}
+                    <IconButton icon={X} label="Close translation" onClick={close} />
+                </div>
             </div>
             {status === 'first' ? (
                 <>
                     <p>
-                        Send only the selected text to Gemini (agy) for a Traditional Chinese
-                        translation.
+                        Send only the selected text to Google via your local agy command for a
+                        Traditional Chinese translation.
                     </p>
                     <div class="actions">
                         <button onClick={() => setStatus('choose')}>Change service</button>
@@ -241,12 +267,32 @@ export function Assistant({
                         </button>
                     </div>
                 </>
+            ) : status === 'sentence' ? (
+                <>
+                    <div class="reply translate">{output}</div>
+                    <p class="caption">
+                        {online
+                            ? 'Send this sentence to ' + destinations[service] + ' for context?'
+                            : 'Use this sentence for context?'}
+                    </p>
+                    <blockquote>{sentence}</blockquote>
+                    <div class="actions">
+                        <button onClick={() => setStatus('done')}>Cancel</button>
+                        <button
+                            class="primary"
+                            onClick={() => void run('translate', '', sentence, true)}
+                        >
+                            {online ? 'Send sentence' : 'Use sentence'}
+                        </button>
+                    </div>
+                </>
             ) : status === 'choose' ? (
                 <>
                     <Providers service={service} select={setService} />
                     {attach}
                     <p class="caption">
-                        Inkdrop may ask for permission. Your choice is saved after a successful reply.
+                        Inkdrop may ask to run the local command. Your choice is saved after a
+                        successful reply.
                     </p>
                     <div class="actions">
                         <button
@@ -255,7 +301,7 @@ export function Assistant({
                                 if (reviewQuestion) {
                                     setOutput('');
                                     setStatus('ask');
-                                } else void run(task, '', context);
+                                } else void run(task, '', context, true);
                             }}
                         >
                             {reviewQuestion
@@ -279,13 +325,16 @@ export function Assistant({
                         onKeyDown={(e) => {
                             if (!e.isComposing && e.key === 'Enter' && !e.shiftKey && question.trim()) {
                                 e.preventDefault();
-                                void run('explain', question, context);
+                                void run('explain', question, context, true);
                             }
                         }}
                     />
                     {attach}
                     <p class="caption">
-                        Only your question, selection and any checked context are sent.
+                        {online
+                            ? 'Your question and selection are sent with any checked context' +
+                              (prefs.glossary.trim() ? ' and matching glossary entries.' : '.')
+                            : 'Your question and the selected text stay on this device.'}
                     </p>
                     <div class="actions">
                         <button
@@ -300,7 +349,7 @@ export function Assistant({
                         <button
                             class="primary"
                             disabled={!question.trim()}
-                            onClick={() => void run('explain', question, context)}
+                            onClick={() => void run('explain', question, context, true)}
                         >
                             Send question
                         </button>
@@ -315,7 +364,7 @@ export function Assistant({
                         <button onClick={() => setStatus('choose')}>Change service</button>
                         <button
                             class="primary"
-                            onClick={() => void run(task, task === 'explain' ? question : '')}
+                            onClick={() => void run(task, question, sentContext, true)}
                         >
                             <RotateCw />
                             Retry
@@ -343,13 +392,28 @@ export function Assistant({
                     ) : status === 'stopped' ? (
                         <div class="actions">
                             <small>Incomplete</small>
-                            <button onClick={() => void run(task, task === 'explain' ? question : '')}>
+                            <button onClick={() => void run(task, question, sentContext, true)}>
                                 <RotateCw />
                                 Retry
                             </button>
                         </div>
                     ) : (
                         <>
+                            {task === 'translate' &&
+                                sentence &&
+                                (sentContext === sentence ? (
+                                    <small class="sentence-label" title={sentence}>
+                                        Used sentence context
+                                    </small>
+                                ) : (
+                                    <button
+                                        class="retry-sentence"
+                                        onClick={() => setStatus('sentence')}
+                                    >
+                                        <RotateCw />
+                                        Retry with sentence
+                                    </button>
+                                ))}
                             {task === 'explain' && (
                                 <p class="caption">AI explanation. Check it against the paper.</p>
                             )}
@@ -375,7 +439,9 @@ export function Assistant({
                                 <span />
                                 <button
                                     onClick={() =>
-                                        void run(task === 'translate' ? 'explain' : 'translate')
+                                        task === 'translate'
+                                            ? void run('explain')
+                                            : void run('translate', '', autoSentence)
                                     }
                                 >
                                     {task === 'translate' ? 'Explain' : 'Translate'}

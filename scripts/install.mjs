@@ -6,7 +6,7 @@ const root =
     process.env.INKDROP_DIR ||
     join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'inkdrop');
 const dest = join(root, 'packages', 'paper-reading');
-const { name, version, description, main, engines } = JSON.parse(
+const { name, version, description, main, engines, repository } = JSON.parse(
     await readFile('package.json', 'utf8'),
 );
 await access('lib/reader.html');
@@ -28,6 +28,10 @@ for (const file of ['lib', 'keymaps', 'docs', 'README.md']) {
 }
 await writeFile(
     join(dest, 'package.json'),
-    JSON.stringify({ name, version, description, main, engines, pageMargin: true }, null, 4) + '\n',
+    JSON.stringify(
+        { name, version, description, main, engines, repository, pageMargin: true },
+        null,
+        4,
+    ) + '\n',
 );
 console.log('Installed ' + name + ' ' + version + ' in ' + dest);

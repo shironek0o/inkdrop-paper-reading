@@ -100,6 +100,61 @@ function inColumn(r: DOMRect, column: Column) {
     return column.side === 'left' ? r.right <= column.middle : r.left >= column.middle;
 }
 
+export function oneSentence(paragraph: string, text: string) {
+    const start = paragraph.indexOf(text);
+    if (!text || start < 0 || start !== paragraph.lastIndexOf(text)) return '';
+    const match = new Intl.Segmenter('en', { granularity: 'sentence' })
+        .segment(paragraph)
+        .containing(start);
+    if (!match || start + text.length > match.index + match.segment.length) return '';
+    const sentence = match.segment.trim();
+    if (sentence.length > 500 || sentence === text || sentence.replace(/[.!?。！？]+$/, '') === text)
+        return '';
+    // A lowercase word or a footnote number after a period can fool Segmenter.
+    if (
+        /[.!?。！？][”’"')\]]*\s/u.test(sentence) ||
+        /(?:^|[^\d\s][.!?])\p{N}[\p{N},–-]*\s/u.test(sentence)
+    )
+        return '';
+    return sentence;
+}
+
+// Isolate the paragraph under the selection. A page's innerText can also contain
+// a title, running headers and material from the other column.
+export function selectedSentence(layer: HTMLElement, selection: SelectionAt) {
+    const { column, bounds, text } = selection;
+    let paragraph = '',
+        active = false;
+    let previous: DOMRect | undefined;
+    for (const span of layer.querySelectorAll('span[role="presentation"]')) {
+        const r = span.getBoundingClientRect();
+        if (!span.textContent || !r.height || (column && !inColumn(r, column))) continue;
+        if (previous) {
+            const line = Math.abs(r.top - previous.top) > r.height * 0.6;
+            if (
+                r.top < previous.top - r.height ||
+                r.top - previous.top > 1.7 * r.height ||
+                (line && Math.abs(r.height - previous.height) > 0.2 * r.height) ||
+                (!line && r.left - previous.right > 2 * r.height)
+            ) {
+                if (active) break;
+                paragraph = '';
+            } else if (line) paragraph += '\n';
+            else if (r.left - previous.right > r.height * 0.13) paragraph += ' ';
+        }
+        if (
+            r.left < bounds.right &&
+            r.right > bounds.left &&
+            r.top < bounds.bottom &&
+            r.bottom > bounds.top
+        )
+            active = true;
+        paragraph += span.textContent;
+        previous = r;
+    }
+    return active ? oneSentence(normalizeText(paragraph), text) : '';
+}
+
 export function contextText(layer: HTMLElement, selection: SelectionAt) {
     const { column } = selection;
     if (!column) return normalizeText(layer.innerText);

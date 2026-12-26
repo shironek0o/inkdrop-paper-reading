@@ -26,6 +26,9 @@
 #paper-reading::backdrop {
     background: rgb(0 0 0 / 40%);
 }
+#paper-reading[data-mode='settings']:not([data-side]) {
+    height: min(708px, 100vh - 32px);
+}
 #paper-reading[data-mode='reader'] {
     width: min(1440px, 100vw - 2 * var(--gap));
     height: calc(100vh - 2 * var(--gap));

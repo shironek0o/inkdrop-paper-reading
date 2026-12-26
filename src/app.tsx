@@ -74,14 +74,15 @@ import {
     Shortcuts,
 } from './ui.tsx';
 import { AutoSave, notebooks } from './notes.ts';
-import { NoteFooter, NoteSettings, SendNote, type SyncAction } from './sync.tsx';
+import { NoteFooter, ReaderSettings, SendNote, type SyncAction } from './sync.tsx';
 import { ConfirmWhole, TranslationPanel } from './whole.tsx';
 import { translatePages, exportTranslation } from './translation.ts';
+import { preferences } from './preferences.ts';
 import { services, type Service } from './ai.ts';
 import './style.css';
 
 type Menu = 'library' | 'zoom' | 'more' | 'find' | 'pen' | null;
-type Dialog = 'settings' | 'whole' | 'help' | 'send' | 'remove' | 'unsaved' | null;
+type Dialog = 'settings' | 'ai' | 'whole' | 'help' | 'send' | 'remove' | 'unsaved' | null;
 type Mode = 'read' | 'pen' | 'area' | 'pan';
 type ToastAction = 'undo' | 'open' | InsertedQuote;
 
@@ -144,8 +145,10 @@ function App({ host }: { host: Host }) {
     const closeTarget = useRef<string | undefined>(undefined);
 
     useLayoutEffect(() => {
-        host.setMode(paper ? (expanded ? 'expanded' : 'reader') : 'welcome');
-    }, [paper, expanded]);
+        host.setMode(
+            paper ? (expanded ? 'expanded' : 'reader') : dialog === 'settings' ? 'settings' : 'welcome',
+        );
+    }, [paper, expanded, dialog === 'settings']);
 
     function message(text: string, action?: ToastAction) {
         setToast(text);
@@ -827,6 +830,7 @@ function App({ host }: { host: Host }) {
                     return current.flush();
                 },
                 retry,
+                preferences(),
             );
         } finally {
             if (job === fullJob.current) {
@@ -1059,6 +1063,7 @@ function App({ host }: { host: Host }) {
         document.addEventListener('copy', copy);
         function outside(e: PointerEvent) {
             const target = e.target as Element;
+            if (dialog === 'ai' && target.closest('.modal')) return;
             if (!target.closest('.popover,.menu-host')) showMenu();
             if (!target.closest('.float,.pdf-area')) closeSelection();
         }
@@ -1648,6 +1653,10 @@ function App({ host }: { host: Host }) {
                 (translating ? (
                     <Assistant
                         choose={translating === 'choose'}
+                        settings={() => {
+                            setTranslating(null);
+                            setDialog('ai');
+                        }}
                         host={host}
                         selected={selected}
                         add={cite}
@@ -1825,7 +1834,9 @@ function App({ host }: { host: Host }) {
                     start={(s) => void startWhole(s)}
                 />
             )}
-            {dialog === 'settings' && <NoteSettings host={host} close={() => setDialog(null)} />}
+            {(dialog === 'settings' || dialog === 'ai') && (
+                <ReaderSettings startAI={dialog === 'ai'} host={host} close={() => setDialog(null)} />
+            )}
             {dialog === 'help' && <Shortcuts close={() => setDialog(null)} />}
             {dialog === 'send' && paper && (
                 <SendNote

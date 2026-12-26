@@ -42,7 +42,7 @@ export type CurrentNote = { id: string; title: string; editable: boolean };
 export type InsertedQuote = { title: string; undo(): boolean; show(): void };
 
 export type Host = {
-    setMode(mode: 'welcome' | 'reader' | 'expanded'): void;
+    setMode(mode: 'welcome' | 'reader' | 'expanded' | 'settings'): void;
     dock?: {
         move(): void;
         current(): CurrentNote | undefined;

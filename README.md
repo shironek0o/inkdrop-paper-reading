@@ -26,12 +26,12 @@ Click **Papers** below **Templates** in the sidebar or the folded document icon 
 
 If only the shortcut works after an update, save your work and choose **Quit** in Inkdrop, then reopen it. Closing the window can leave the previous plugin version running in the background.
 
-Click **Choose PDF** or drop a PDF into the [reading pane](docs/welcome.png). Your current note stays editable. The PDF starts on the right. The reader remembers the last paper and reading position. Opening it from a linked note brings up that paper.
+Click **Choose PDF** or drop a PDF into the [reading pane](https://github.com/shironek0o/inkdrop-paper-reading/blob/main/docs/welcome.png). Your current note stays editable. The PDF starts on the right. The reader remembers the last paper and reading position. Opening it from a linked note brings up that paper.
 
 - Drag the divider to resize the panes. Double-click it to reset the split. **More → Swap sides** moves the PDF to the other side. The reader remembers your preference. With less than 760 px available for the two panes, they stack vertically.
 - Click the paper title or document icon to switch papers. Click **×** to close the reader. The welcome screen also closes with **Esc**.
 - **Expand reader** gives the PDF the whole window. **Restore window** returns to the split. **More → Focus mode** hides the toolbar until the pointer reaches the top edge.
-- **Show notes** opens the optional [paper draft and highlights](docs/reading.png). In a [narrow pane](docs/narrow.png), the draft moves below the PDF. You can resize it separately.
+- **Show notes** opens the optional [paper draft and highlights](https://github.com/shironek0o/inkdrop-paper-reading/blob/main/docs/reading.png). In a [narrow pane](https://github.com/shironek0o/inkdrop-paper-reading/blob/main/docs/narrow.png), the draft moves below the PDF. You can resize it separately.
 
 If an Inkdrop layout has no editor slot, the reader opens in a separate dialog.
 
@@ -47,7 +47,7 @@ Select text and pick a color. For several passages, turn on the highlighter in t
 
 **Add note** highlights the selection and saves a quote to the paper's own note. While docked, the paper note can stay closed. Click **Open** in the confirmation or choose **More → Open paper note** to edit the saved note in Inkdrop.
 
-To quote in your current note just once, select the passage and click the **arrow beside Add note → Current note**. Check the [destination name](docs/destination.png) before you click. The quote goes at the end of that note, keeping the existing text and cursor in place. The next **Add note** still goes to the paper note. The current note must be open in an editable, private Markdown editor.
+To quote in your current note just once, select the passage and click the **arrow beside Add note → Current note**. Check the [destination name](https://github.com/shironek0o/inkdrop-paper-reading/blob/main/docs/destination.png) before you click. The quote goes at the end of that note, keeping the existing text and cursor in place. The next **Add note** still goes to the paper note. The current note must be open in an editable, private Markdown editor.
 
 After you add a quote to the open Inkdrop editor, keyboard focus stays in the PDF. Use **Undo** in the confirmation to remove that quote or **Go to note** to start writing below it. After further edits, use Inkdrop's own undo history. When you explicitly open the built-in draft using **Show notes**, **Add note** inserts at the draft cursor and focuses that editor.
 
@@ -57,31 +57,48 @@ For a chart, equation or scanned page, choose **More → Mark a figure or equati
 
 ## Translate only what you select
 
-![A Traditional Chinese translation next to the selected English paragraph](docs/translation.png)
+![The selected phrase and its Traditional Chinese translation in a two-column paper](docs/translation.png)
 
-1. Select a word, sentence or paragraph and click **Translate**. The first time, confirm the service. The default is Gemini through the local `agy` command.
-2. Click the arrow beside **Translate** to choose another service before sending anything. The reader remembers the last service that succeeded. It never switches automatically on failure.
-3. Choose **Explain** or ask a question if you need help with the passage. **Include context** shows the surrounding text before you send it. It starts unchecked for each request and is available when the passage can be located unambiguously.
-4. Click **Add to notes** to keep the quote and the labeled AI response. Check technical terms, formulas and numbers against the PDF.
+1. Select a word, phrase or paragraph and click **Translate**. Confirm the service on first use. Gemini runs through the local `agy` command by default.
+2. For a short phrase, try **Retry with sentence**. Read the [sentence preview](https://github.com/shironek0o/inkdrop-paper-reading/blob/main/docs/sentence.png) and choose **Send sentence** to let the model use it for context. The reply still translates just the selection.
+3. Click the service name to change agents or translate again. The arrow beside **Translate** opens the same choices before you send anything. A successful choice becomes the default. A failed request never switches services automatically.
+4. Choose **Explain** or **Ask** for help with the passage. Check **Include context** to preview nearby text before sending it. A short phrase uses just its sentence when available.
+5. Click **Add to notes** to keep the quote and the labeled AI response. Check technical terms, formulas and numbers against the PDF.
 
 On a two-column page, start and end your selection in the same column. When the reader detects a clear gap between columns, it keeps the highlight, copied text, translation and quote in that column. For unusual layouts, check the highlighted text before sending it.
 
 The translation follows the passage as you scroll. Click **×** on the translation to keep the text selected for a highlight or a note. Press **Esc** to clear the selection.
 
-With no selection, the translation shortcut does nothing. The default request contains the instructions and up to 3,500 characters of selected text. Questions and additional context are sent only when you choose them.
+### Connect your agent
 
-### Choose a service
+Open **Papers → More → Settings → AI & translation**. Before opening a PDF, use the gear on the welcome screen. There is also a gear in the service picker.
 
-| Service     | Requirement                      | Where it runs |
-| ----------- | -------------------------------- | ------------- |
-| Gemini      | Sign in to `agy`                 | Cloud         |
-| Codex       | Sign in to `codex`               | Cloud         |
-| Claude Code | Sign in to `claude`              | Cloud         |
-| Qwen3 4B    | Run `npm run setup:offline` once | Local CPU     |
+![Local command, Gemini model, connection test and short translation preferences](docs/ai-settings.png)
 
-The plugin starts the selected command on your computer. The cloud commands use their respective accounts, network connections, logging policies and quotas. Inkdrop may ask for permission to start a program. Check the path before allowing it. For material that must stay on the device, select Qwen3 4B before sending text.
+Choose a service and click **Test connection**. It runs the selected local command with a built-in sentence about 92% accuracy. The test excludes your paper, selection, glossary and notes. It may use your account quota. **Connected** means the command returned a Chinese translation of the sample. Choose **Save settings** to keep your changes.
 
-The optional offline setup for Linux x86-64 downloads and verifies [Qwen3 4B Instruct Q4_K_M](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) and [llama.cpp b13718](https://github.com/ggml-org/llama.cpp/releases/tag/b13718). It uses about 2.5 GB in the profile's `paper-reading-local/` directory. The model runs only on demand.
+| Service        | Local program | Text processed by |
+| -------------- | ------------- | ----------------- |
+| Gemini via agy | `agy`         | Google            |
+| Codex          | `codex`       | OpenAI            |
+| Claude Code    | `claude`      | Anthropic         |
+| Qwen3 4B       | `read-local`  | Your CPU, offline |
+
+The reader starts a fresh command on your computer for each new request. It uses the command's existing sign-in. It does not attach to an open conversation. Online services use their own network connections, logging policies and account quotas. Choose **Qwen3 4B** for material that must stay on your computer.
+
+- **Local command** shows the executable. On a standard Linux profile the reader checks `~/.local/bin` first, then uses Inkdrop's `PATH`. If it cannot find your agent, enter the full path to its executable, without arguments. Leave the field blank to resume automatic detection.
+- If Inkdrop asks to run the command, verify the path before allowing it. If the test fails, check the program permission and the CLI sign-in from the same desktop session. For Gemini, run `agy login --status` and check that your desktop keyring is unlocked.
+- **Model** selects the Gemini Neon model used by agy. Changing the model or choosing **Translate again** requests a new answer.
+
+The optional offline setup for Linux x86-64 downloads and verifies [Qwen3 4B Instruct Q4_K_M](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) and [llama.cpp b13718](https://github.com/ggml-org/llama.cpp/releases/tag/b13718). Run `npm run setup:offline` once. It uses about 2.5 GB in the profile's `paper-reading-local/` directory. The model runs only on demand.
+
+### Tune short translations
+
+- **Plain language** gives a brief meaning in Taiwanese Traditional Chinese. **Academic terms** favors established technical translations. Sentences and paragraphs use a faithful translation in either mode.
+- **Preview before retry** is the default. The first translation uses just the selection. **Automatic for short phrases** also sends one sentence around a short selection without a preview when the reader can locate it. If the match is ambiguous, the reader skips that sentence. **Selection only** hides the context controls, including in Ask.
+- **Personal glossary** accepts one `term = translation` per line, for example `gradient descent = 梯度下降`. The glossary stays in this Inkdrop profile. The reader includes matching entries with requests for the selected text or a whole-paper section.
+
+The translation shortcut does nothing without a selection. A standard request includes instructions and up to 3,500 characters of selected text. No PDF, notes or other pages are sent with it. Use the separate whole-paper command below when you need a complete translation.
 
 ### Translate an entire paper
 
@@ -103,7 +120,7 @@ Click the **gear** in the notes footer or choose **More → Settings**. The gear
 
 Drafts and links from versions before 1.2 keep their manual workflow. To link a note you already have, open it in Inkdrop before opening the reader. Choose **Link current note…**, preview the contents and load or merge them into the local draft. A merge puts the existing text first. These links require **Review** before updating the Inkdrop note.
 
-With auto-save on, the docked draft follows saved edits to the paper note as long as the draft has no pending changes. If both copies change, auto-save pauses. Click **Review** to [compare versions](docs/compare.png). You can save a new note or load the Inkdrop version. Loading it backs up your previous draft. Use **More → Export draft backup** to retrieve the latest backup, or undo the import in the editor. Undo keeps the restored draft local until you review it. An empty draft never automatically clears a linked note. The plugin blocks overwrites of public, trashed or conflicting notes and checks for unsaved edits.
+With auto-save on, the docked draft follows saved edits to the paper note as long as the draft has no pending changes. If both copies change, auto-save pauses. Click **Review** to [compare versions](https://github.com/shironek0o/inkdrop-paper-reading/blob/main/docs/compare.png). You can save a new note or load the Inkdrop version. Loading it backs up your previous draft. Use **More → Export draft backup** to retrieve the latest backup, or undo the import in the editor. Undo keeps the restored draft local until you review it. An empty draft never automatically clears a linked note. The plugin blocks overwrites of public, trashed or conflicting notes and checks for unsaved edits.
 
 Moving a linked note to Trash or deleting it clears the saved text from the reader. If you have unsent changes, the reader keeps the draft locally until you choose **Save as new note**. Your PDF, reading position and highlights stay on this device.
 
